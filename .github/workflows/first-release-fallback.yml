@@ -1,20 +1,28 @@
-name: Folio first release fallback
+name: Folio device build
 on:
   push:
     branches: [main]
     paths: [".github/workflows/first-release-fallback.yml"]
 permissions:
   contents: write
+concurrency:
+  group: folio-first-release-fallback
+  cancel-in-progress: false
 jobs:
-  release:
+  package:
     runs-on: macos-15-intel
-    timeout-minutes: 25
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v5
-      - name: Build and verify IPA
-        run: bash Scripts/build-ipa.sh
+      - name: Build and verify device IPA
+        run: bash Scripts/build-ipa.sh --package-only
+      - name: Save verified IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Folio-device-ipa
+          path: dist/*.ipa
+          if-no-files-found: error
       - name: Publish IPA and SideStore source
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_RUN_NUMBER: "4"
         run: bash Scripts/publish.sh

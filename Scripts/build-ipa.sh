@@ -30,7 +30,7 @@ version=$(tr -d '[:space:]' < VERSION)
 build_number=${GITHUB_RUN_NUMBER:-1}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build_number" =~ ^[0-9]+$ ]]
 xcodegen generate
-if [[ "${GITHUB_ACTIONS:-}" == true || "${1:-}" == --test ]]; then
+if [[ "${1:-}" != --package-only && ( "${GITHUB_ACTIONS:-}" == true || "${1:-}" == --test ) ]]; then
     simulator=$(xcrun simctl list devices available -j | python3 -c '
 import json, sys
 devices = json.load(sys.stdin)["devices"]
