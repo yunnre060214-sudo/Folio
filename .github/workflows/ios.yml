@@ -3,15 +3,15 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [VERSION, RELEASE_NOTES.md, project.yml, "Folio/**", "Scripts/**", "Tests/**", ".github/workflows/ios.yml"]
+    paths: [VERSION]
 permissions:
   contents: write
 concurrency:
   group: folio-ios-release
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
