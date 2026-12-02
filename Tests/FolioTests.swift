@@ -55,6 +55,17 @@ final class FolioTests: XCTestCase {
     }
 
     @MainActor
+    func testNativePageViewLaysOutSelectableText() {
+        let view = PageText.makeTextView()
+        view.frame = CGRect(x: 0, y: 0, width: 330, height: 350)
+        view.text = "第一个段落。"
+        view.layoutIfNeeded()
+        view.layoutManager.ensureLayout(for: view.textContainer)
+        XCTAssertTrue(view.isSelectable)
+        XCTAssertGreaterThan(view.layoutManager.usedRect(for: view.textContainer).width, 0)
+    }
+
+    @MainActor
     func testOpeningPageUsesScreenMidlineAndAllTextRemainsReachable() throws {
         let book = try TextImport.read("第42章 相遇\n" + String(repeating: "书架旁放着一本书。\n", count: 200), markdown: false)
         let chapter = book.chapters[0]

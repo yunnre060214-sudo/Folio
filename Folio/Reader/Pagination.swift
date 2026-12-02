@@ -157,20 +157,21 @@ struct PageText: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeUIView(context: Context) -> UITextView {
-        let container = NSTextContainer()
-        let layout = NSLayoutManager()
-        let storage = NSTextStorage()
-        layout.addTextContainer(container)
-        storage.addLayoutManager(layout)
-        let view = UITextView(frame: .zero, textContainer: container)
+        let view = Self.makeTextView()
+        view.delegate = context.coordinator
+        return view
+    }
+
+    static func makeTextView() -> UITextView {
+        let view = UITextView(usingTextLayoutManager: false)
         view.isEditable = false
         view.isSelectable = true
         view.isScrollEnabled = false
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
+        view.textContainer.widthTracksTextView = true
         view.textContainer.heightTracksTextView = false
-        view.delegate = context.coordinator
         view.accessibilityIdentifier = "reading-text"
         return view
     }

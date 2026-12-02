@@ -16,12 +16,14 @@ struct SettingsPanel: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                Section("字体") {
+                Section {
                     Picker("字体", selection: setting(\.fontName)) {
                         ForEach(ReadingSettings.Typeface.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
                         ForEach(library.fonts) { face in Text(face.label).tag(face.name) }
                     }
                     Button("导入字体文件") { importingFont = true }
+                } header: {
+                    Text("字体")
                 } footer: {
                     Text("支持 TTF 和 OTF。导入仓耳玄三粗体文件后，将自动应用该字体。")
                 }
