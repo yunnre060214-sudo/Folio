@@ -104,7 +104,7 @@ struct Reader: View {
             }
             Button("取消", role: .cancel) { chapterEdit = nil }
         } message: {
-            if case .merge? = chapterEdit { Text("本章标题会保留在合并后的正文中。") }
+            if case .merge? = chapterEdit { Text("合并会将本章正文接到上一章末尾。") }
         }
         .folioErrors(library)
     }

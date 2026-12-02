@@ -8,10 +8,10 @@ permissions:
   contents: write
 concurrency:
   group: folio-ios-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   release:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
