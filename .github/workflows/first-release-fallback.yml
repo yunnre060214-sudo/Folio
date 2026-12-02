@@ -1,28 +1,33 @@
-name: Folio device build
+name: Verify public Folio download
 on:
   push:
     branches: [main]
     paths: [".github/workflows/first-release-fallback.yml"]
 permissions:
-  contents: write
-concurrency:
-  group: folio-first-release-fallback
-  cancel-in-progress: false
+  contents: read
 jobs:
-  package:
-    runs-on: macos-15-intel
-    timeout-minutes: 12
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
-      - name: Build and verify device IPA
-        run: bash Scripts/build-ipa.sh --package-only
-      - name: Save verified IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: Folio-device-ipa
-          path: dist/*.ipa
-          if-no-files-found: error
-      - name: Publish IPA and SideStore source
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash Scripts/publish.sh
+      - name: Validate the public download and update source
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Folio-Source.json" -o source.json
+          ipa_url=$(jq -r '.apps[0].versions[0].downloadURL' source.json)
+          curl -fsSL --retry 3 "$ipa_url" -o Folio.ipa
+          python3 - <<'PY'
+          import hashlib, json, pathlib, plistlib, zipfile
+          feed = json.loads(pathlib.Path("source.json").read_text())
+          app = feed["apps"][0]
+          version = app["versions"][0]
+          ipa = pathlib.Path("Folio.ipa").read_bytes()
+          assert len(ipa) == version["size"]
+          assert hashlib.sha256(ipa).hexdigest() == version["sha256"]
+          with zipfile.ZipFile("Folio.ipa") as bundle:
+              info = plistlib.loads(bundle.read("Payload/Folio.app/Info.plist"))
+              assert app["bundleIdentifier"] == info["CFBundleIdentifier"]
+              assert version["version"] == info["CFBundleShortVersionString"]
+          print(f"Public SideStore source and Folio {version['version']} IPA verified")
+          PY
