@@ -115,6 +115,7 @@ struct Reader: View {
         let range = pagination.pages[pageIndex]
         let absolute = pagination.sourceStart + range.location
         let bodyTop = geometry.bodyTop(for: chapter, opening: pageIndex == 0)
+        let bodySize = CGSize(width: geometry.bodyWidth, height: geometry.bodyBottom - bodyTop)
         return ZStack(alignment: .topLeading) {
             if pageIndex == 0 && chapter.opensPage {
                 chapterHeader(chapter, geometry: geometry)
@@ -123,6 +124,7 @@ struct Reader: View {
                     .accessibilityAddTraits(.isHeader)
             }
             PageText(content: pagination.attributedPage(pageIndex, marks: book.marks),
+                     size: bodySize,
                      canSplit: book.format != .epub,
                      onMark: { kind, range in
                          makeMark(kind, range: NSRange(location: absolute + range.location, length: range.length))
@@ -132,7 +134,7 @@ struct Reader: View {
                          chapterEdit = .split(absolute + offset)
                      },
                      selectionChanged: { selection = $0 })
-                .frame(width: geometry.bodyWidth, height: geometry.bodyBottom - bodyTop)
+                .frame(width: bodySize.width, height: bodySize.height)
                 .offset(x: geometry.margin, y: bodyTop)
             VStack {
                 Spacer(minLength: 0)

@@ -55,14 +55,53 @@ final class FolioTests: XCTestCase {
     }
 
     @MainActor
-    func testNativePageViewLaysOutSelectableText() {
-        let view = PageText.makeTextView()
-        view.frame = CGRect(x: 0, y: 0, width: 330, height: 350)
-        view.text = "第一个段落。"
-        view.layoutIfNeeded()
-        view.layoutManager.ensureLayout(for: view.textContainer)
-        XCTAssertTrue(view.isSelectable)
-        XCTAssertGreaterThan(view.layoutManager.usedRect(for: view.textContainer).width, 0)
+    func testNativePageViewWrapsLongChineseParagraphsWithinPage() throws {
+        let paragraph = "　　她已经把那份行业研究报告交上去了。窗外的雨落在路面上，他把手里的书翻到了下一页。"
+        let document = try TextImport.read("第1章 相遇\n" + Array(repeating: paragraph, count: 12).joined(separator: "\n"),
+                                           markdown: false)
+        let source = document.text as NSString
+        let chapter = document.chapters[0]
+        let range = document.bodyRange(at: 0, in: source)
+        let host = ReadingPageView()
+        let textView = host.textView
+        XCTAssertTrue(textView.isSelectable)
+
+        for width: CGFloat in [402, 375] {
+            var settings = ReadingSettings()
+            settings.size = width == 402 ? 20 : 27
+            let geometry = PageGeometry(width: width, height: 770, topInset: 62, bottomInset: 34, settings: settings)
+            let pagination = Pagination(chapter: chapter, bodyRange: range, source: source, geometry: geometry)
+            XCTAssertGreaterThan(pagination.pages.count, 1)
+            for page in pagination.pages.indices {
+                let bodyTop = geometry.bodyTop(for: chapter, opening: page == 0)
+                let size = CGSize(width: geometry.bodyWidth, height: geometry.bodyBottom - bodyTop)
+                // The view also has to lay out correctly when updated before its host is sized.
+                host.frame = .zero
+                host.setPageSize(size)
+                textView.attributedText = pagination.attributedPage(page, marks: [])
+                host.frame = CGRect(origin: .zero, size: size)
+                host.layoutIfNeeded()
+                textView.layoutIfNeeded()
+                XCTAssertEqual(textView.frame.size, size)
+                XCTAssertEqual(textView.textContainer.size.width, size.width)
+
+                let layout = textView.layoutManager
+                let glyphs = layout.glyphRange(for: textView.textContainer)
+                XCTAssertEqual(layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil).length,
+                               pagination.pages[page].length)
+                var lineTops: [CGFloat] = []
+                layout.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, _ in
+                    XCTAssertGreaterThanOrEqual(used.minX, -1)
+                    XCTAssertLessThanOrEqual(used.maxX, size.width + 1)
+                    XCTAssertLessThanOrEqual(used.maxY, size.height + 1)
+                    lineTops.append(used.minY)
+                }
+                if page == 0 { XCTAssertGreaterThan(lineTops.count, 3) }
+                for (previous, current) in zip(lineTops, lineTops.dropFirst()) {
+                    XCTAssertLessThanOrEqual(current - previous, geometry.font.lineHeight + settings.lineSpacing + settings.paragraphSpacing + 6)
+                }
+            }
+        }
     }
 
     @MainActor

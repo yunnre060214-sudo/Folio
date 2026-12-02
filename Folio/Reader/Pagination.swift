@@ -147,8 +147,43 @@ struct Pagination {
     }
 }
 
+final class ReadingPageView: UIView {
+    let textView = UITextView(usingTextLayoutManager: false)
+
+    init() {
+        super.init(frame: .zero)
+        clipsToBounds = true
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isScrollEnabled = false
+        textView.backgroundColor = .clear
+        textView.contentInsetAdjustmentBehavior = .never
+        textView.textContainerInset = .zero
+        textView.textContainer.lineFragmentPadding = 0
+        textView.textContainer.widthTracksTextView = false
+        textView.textContainer.heightTracksTextView = false
+        textView.accessibilityIdentifier = "reading-text"
+        addSubview(textView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Use init()") }
+
+    func setPageSize(_ size: CGSize) {
+        // Use the pagination width even if SwiftUI measures the host before assigning its final frame.
+        // Give TextKit room to lay out a trailing blank line without changing the visible viewport.
+        let containerSize = CGSize(width: size.width, height: 100_000)
+        if textView.textContainer.size != containerSize {
+            textView.textContainer.size = containerSize
+        }
+        let frame = CGRect(origin: .zero, size: size)
+        if textView.frame != frame { textView.frame = frame }
+    }
+}
+
 struct PageText: UIViewRepresentable {
     let content: NSAttributedString
+    let size: CGSize
     let canSplit: Bool
     var onMark: (ReadingMark.Kind, NSRange) -> Void
     var onSplit: (Int) -> Void
@@ -156,31 +191,24 @@ struct PageText: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-    func makeUIView(context: Context) -> UITextView {
-        let view = Self.makeTextView()
-        view.delegate = context.coordinator
+    func makeUIView(context: Context) -> ReadingPageView {
+        let view = ReadingPageView()
+        view.textView.delegate = context.coordinator
         return view
     }
 
-    static func makeTextView() -> UITextView {
-        let view = UITextView(usingTextLayoutManager: false)
-        view.isEditable = false
-        view.isSelectable = true
-        view.isScrollEnabled = false
-        view.backgroundColor = .clear
-        view.textContainerInset = .zero
-        view.textContainer.lineFragmentPadding = 0
-        view.textContainer.widthTracksTextView = true
-        view.textContainer.heightTracksTextView = false
-        view.accessibilityIdentifier = "reading-text"
-        return view
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ReadingPageView, context: Context) -> CGSize? {
+        size
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {
+    func updateUIView(_ view: ReadingPageView, context: Context) {
         context.coordinator.parent = self
-        if view.attributedText?.isEqual(to: content) != true {
-            view.attributedText = content
-            view.selectedRange = NSRange(location: 0, length: 0)
+        view.setPageSize(size)
+        let textView = view.textView
+        if textView.attributedText?.isEqual(to: content) != true {
+            textView.attributedText = content
+            textView.selectedRange = NSRange(location: 0, length: 0)
+            textView.setContentOffset(.zero, animated: false)
         }
     }
 
