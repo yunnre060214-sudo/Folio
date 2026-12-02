@@ -45,10 +45,11 @@ for runtime in runtimes:
 else:
     sys.exit("An available iPhone simulator is required")
 ')
-    xcodebuild -quiet -project Folio.xcodeproj -scheme Folio \
+    xcrun simctl boot "$simulator" 2>/dev/null || true
+    xcodebuild -project Folio.xcodeproj -scheme Folio \
         -destination "id=$simulator" -destination-timeout 120 \
         -derivedDataPath "$PWD/build/simulator" \
-        -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
+        -parallel-testing-enabled NO -test-timeouts-enabled YES CODE_SIGNING_ALLOWED=NO test
 fi
 
 xcodebuild -quiet -project Folio.xcodeproj -scheme Folio \

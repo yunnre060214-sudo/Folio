@@ -72,6 +72,8 @@ final class FolioTests: XCTestCase {
             let geometry = PageGeometry(width: width, height: 770, topInset: 62, bottomInset: 34, settings: settings)
             let pagination = Pagination(chapter: chapter, bodyRange: range, source: source, geometry: geometry)
             XCTAssertGreaterThan(pagination.pages.count, 1)
+            XCTAssertEqual(pagination.pages.map { pagination.text.attributedSubstring(from: $0).string }.joined(),
+                           source.substring(with: range))
             for page in pagination.pages.indices {
                 let bodyTop = geometry.bodyTop(for: chapter, opening: page == 0)
                 let size = CGSize(width: geometry.bodyWidth, height: geometry.bodyBottom - bodyTop)

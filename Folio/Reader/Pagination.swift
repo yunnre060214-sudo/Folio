@@ -53,6 +53,7 @@ struct Pagination {
     let pages: [NSRange]
     let geometry: PageGeometry
 
+    @MainActor
     init(chapter: Chapter, bodyRange: NSRange, source: NSString, geometry: PageGeometry) {
         self.chapter = chapter
         self.sourceStart = bodyRange.location
@@ -79,29 +80,37 @@ struct Pagination {
             pages = [NSRange(location: 0, length: 0)]
             return
         }
-        let storage = NSTextStorage(attributedString: text)
-        let layout = NSLayoutManager()
-        storage.addLayoutManager(layout)
+        let measuringPage = ReadingPageView()
         var ranges: [NSRange] = []
         var covered = 0
         while covered < text.length {
             let top = geometry.bodyTop(for: chapter, opening: ranges.isEmpty)
-            let container = NSTextContainer(size: CGSize(width: geometry.bodyWidth,
-                                                         height: geometry.bodyBottom - top))
-            container.lineFragmentPadding = 0
-            layout.addTextContainer(container)
-            let glyphs = layout.glyphRange(for: container)
-            let chars = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-            let end = min(NSMaxRange(chars), text.length)
-            guard end > covered else {
-                // A glyph with unusual metrics should never stop navigation.
-                let next = NSMaxRange(string.rangeOfComposedCharacterSequence(at: covered))
-                ranges.append(NSRange(location: covered, length: next - covered))
-                covered = next
-                continue
+            let size = CGSize(width: geometry.bodyWidth, height: geometry.bodyBottom - top)
+            measuringPage.setPageSize(size)
+            let minimum = string.rangeOfComposedCharacterSequence(at: covered).length
+            var length = min(text.length - covered, 1_024)
+            length = NSMaxRange(string.rangeOfComposedCharacterSequence(at: covered + length - 1)) - covered
+            while true {
+                let probe = NSRange(location: covered, length: length)
+                let content = Self.slice(text, in: probe, geometry: geometry)
+                let fits = measuringPage.visibleLength(of: content, height: size.height)
+                if fits < length {
+                    // Check the exact slice again, since ending a paragraph at a page break can move its last line.
+                    length = max(fits, minimum)
+                    while length > minimum {
+                        let page = Self.slice(text, in: NSRange(location: covered, length: length), geometry: geometry)
+                        let visible = measuringPage.visibleLength(of: page, height: size.height)
+                        guard visible < length else { break }
+                        length = max(visible, minimum)
+                    }
+                    break
+                }
+                if covered + length == text.length { break }
+                length = min(text.length - covered, length * 2)
+                length = NSMaxRange(string.rangeOfComposedCharacterSequence(at: covered + length - 1)) - covered
             }
-            ranges.append(NSRange(location: covered, length: end - covered))
-            covered = end
+            ranges.append(NSRange(location: covered, length: length))
+            covered += length
         }
         pages = ranges
     }
@@ -124,14 +133,7 @@ struct Pagination {
 
     func attributedPage(_ index: Int, marks: [ReadingMark]) -> NSAttributedString {
         let range = pages[index]
-        let result = NSMutableAttributedString(attributedString: text.attributedSubstring(from: range))
-        let source = text.string as NSString
-        if range.location > 0, range.length > 0, source.character(at: range.location - 1) != 10 {
-            var firstEnd = 0
-            (result.string as NSString).getLineStart(nil, end: &firstEnd, contentsEnd: nil, for: NSRange(location: 0, length: 0))
-            result.addAttribute(.paragraphStyle, value: geometry.style(continuing: true),
-                                range: NSRange(location: 0, length: firstEnd))
-        }
+        let result = Self.slice(text, in: range, geometry: geometry)
         let absolute = NSRange(location: sourceStart + range.location, length: range.length)
         for mark in marks where mark.kind != .bookmark {
             let overlap = NSIntersectionRange(absolute, NSRange(location: mark.offset, length: mark.length))
@@ -142,6 +144,19 @@ struct Pagination {
                     result.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: local)
                 }
             }
+        }
+        return result
+    }
+
+    private static func slice(_ text: NSAttributedString, in range: NSRange,
+                              geometry: PageGeometry) -> NSMutableAttributedString {
+        let result = NSMutableAttributedString(attributedString: text.attributedSubstring(from: range))
+        let source = text.string as NSString
+        if range.location > 0, range.length > 0, source.character(at: range.location - 1) != 10 {
+            var firstEnd = 0
+            (result.string as NSString).getLineStart(nil, end: &firstEnd, contentsEnd: nil, for: NSRange(location: 0, length: 0))
+            result.addAttribute(.paragraphStyle, value: geometry.style(continuing: true),
+                                range: NSRange(location: 0, length: firstEnd))
         }
         return result
     }
@@ -178,6 +193,27 @@ final class ReadingPageView: UIView {
         }
         let frame = CGRect(origin: .zero, size: size)
         if textView.frame != frame { textView.frame = frame }
+    }
+
+    func visibleLength(of text: NSAttributedString, height: CGFloat) -> Int {
+        textView.attributedText = text
+        textView.layoutIfNeeded()
+        let layout = textView.layoutManager
+        let container = textView.textContainer
+        layout.ensureLayout(for: container)
+        let glyphs = layout.glyphRange(for: container)
+        var end = 0
+        layout.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, line, stop in
+            guard used.maxY <= height + 0.25 else {
+                stop.pointee = true
+                return
+            }
+            end = NSMaxRange(layout.characterRange(forGlyphRange: line, actualGlyphRange: nil))
+        }
+        if end > 0, end < text.length {
+            return (text.string as NSString).rangeOfComposedCharacterSequence(at: end).location
+        }
+        return end
     }
 }
 
