@@ -1,0 +1,20 @@
+name: Folio first release fallback
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/first-release-fallback.yml"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and verify IPA
+        run: bash Scripts/build-ipa.sh
+      - name: Publish IPA and SideStore source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_RUN_NUMBER: "4"
+        run: bash Scripts/publish.sh
