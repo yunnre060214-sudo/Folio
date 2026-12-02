@@ -1,0 +1,23 @@
+name: Folio iOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [VERSION]
+permissions:
+  contents: write
+concurrency:
+  group: folio-ios-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and verify IPA
+        run: bash Scripts/build-ipa.sh
+      - name: Publish IPA and SideStore source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash Scripts/publish.sh
