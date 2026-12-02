@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if ! command -v xcodebuild >/dev/null; then
+    echo "Building Folio requires macOS with Xcode." >&2
+    exit 1
+fi
+if ! command -v xcodegen >/dev/null; then
+    brew install xcodegen
+fi
+
+version=$(tr -d '[:space:]' < VERSION)
+build_number=${GITHUB_RUN_NUMBER:-1}
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build_number" =~ ^[0-9]+$ ]]
+xcodegen generate
+if [[ "${GITHUB_ACTIONS:-}" == true || "${1:-}" == --test ]]; then
+    simulator=$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+devices = json.load(sys.stdin)["devices"]
+runtimes = sorted((r for r in devices if ".iOS-" in r),
+                  key=lambda r: tuple(map(int, r.split(".iOS-")[1].split("-"))), reverse=True)
+for runtime in runtimes:
+    phones = [d for d in devices[runtime] if d["name"].startswith("iPhone")]
+    if phones:
+        phone = next((d for d in phones if d["name"] == "iPhone 17"), phones[0])
+        print(phone["udid"])
+        break
+else:
+    sys.exit("An available iPhone simulator is required")
+')
+    xcodebuild -quiet -project Folio.xcodeproj -scheme Folio \
+        -destination "id=$simulator" -destination-timeout 120 \
+        -derivedDataPath "$PWD/build/simulator" \
+        -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
+fi
+
+xcodebuild -quiet -project Folio.xcodeproj -scheme Folio \
+    -configuration Release -destination 'generic/platform=iOS' \
+    -derivedDataPath "$PWD/build/device" \
+    ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+    MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build_number" build
+
+bundle="$PWD/build/device/Build/Products/Release-iphoneos/Folio.app"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p dist "$stage/Payload"
+ditto "$bundle" "$stage/Payload/Folio.app"
+ipa="$PWD/dist/Folio-$version.ipa"
+rm -f "$ipa"
+ditto -c -k --norsrc "$stage" "$ipa"
+python3 Scripts/verify_ipa.py "$ipa" "$version" "$build_number"

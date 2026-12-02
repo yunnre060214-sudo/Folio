@@ -1,0 +1,6 @@
+.DS_Store
+Folio.xcodeproj/
+Folio/Info.plist
+build/
+dist/
+__pycache__/
