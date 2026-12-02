@@ -69,7 +69,7 @@ enum TextImport {
         if let value = String(data: data, encoding: .utf8), !value.contains("\0") { return value }
         let supported = [CFStringEncodings.GB_18030_2000, .big5]
         let candidates = supported.compactMap { encoding in
-            String(data: data, encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(encoding.rawValue)))
+            String(data: data, encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(encoding.rawValue))))
         }.filter { !$0.contains("\0") && !$0.contains("\u{FFFD}") }
         func score(_ value: String) -> Int {
             let common: Set<Character> = Set("的一是了我不人在有他这中大来上个到说着也为就和你们得是她下之而天什对还以里地从第章节进开书的這個說著們為來時國讀書進開東")

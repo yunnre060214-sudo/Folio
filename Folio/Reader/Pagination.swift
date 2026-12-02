@@ -177,7 +177,7 @@ struct PageText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
-        if !content.isEqual(to: view.attributedText) {
+        if view.attributedText?.isEqual(to: content) != true {
             view.attributedText = content
             view.selectedRange = NSRange(location: 0, length: 0)
         }
@@ -194,6 +194,18 @@ struct PageText: UIViewRepresentable {
 
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
                       suggestedActions: [UIMenuElement]) -> UIMenu? {
+            menu(for: range, in: textView, suggestedActions: suggestedActions)
+        }
+
+        @available(iOS 26.0, *)
+        func textView(_ textView: UITextView, editMenuForTextInRanges ranges: [NSValue],
+                      suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard let range = ranges.first?.rangeValue else { return nil }
+            return menu(for: range, in: textView, suggestedActions: suggestedActions)
+        }
+
+        private func menu(for range: NSRange, in textView: UITextView,
+                          suggestedActions: [UIMenuElement]) -> UIMenu? {
             guard range.length > 0, range.location != NSNotFound else { return nil }
             var actions: [UIMenuElement] = [
                 UIAction(title: "划线") { _ in

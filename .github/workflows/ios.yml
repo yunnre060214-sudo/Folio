@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [VERSION]
+    paths: [VERSION, RELEASE_NOTES.md, project.yml, "Folio/**", "Scripts/**", "Tests/**", ".github/workflows/ios.yml"]
 permissions:
   contents: write
 concurrency:

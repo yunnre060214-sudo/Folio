@@ -10,6 +10,22 @@ if ! command -v xcodegen >/dev/null; then
     brew install xcodegen
 fi
 
+if [[ "${GITHUB_ACTIONS:-}" == true && -z "${DEVELOPER_DIR:-}" ]]; then
+    DEVELOPER_DIR=$(python3 -c '
+from pathlib import Path
+import re
+choices = []
+for path in Path("/Applications").glob("Xcode_*.app"):
+    match = re.fullmatch(r"Xcode_(\d+(?:\.\d+)*)\.app", path.name)
+    if match:
+        choices.append((tuple(map(int, match[1].split("."))), path))
+if choices:
+    print(max(choices)[1] / "Contents/Developer")
+')
+    if [[ -n "$DEVELOPER_DIR" ]]; then export DEVELOPER_DIR; else unset DEVELOPER_DIR; fi
+fi
+xcodebuild -version
+
 version=$(tr -d '[:space:]' < VERSION)
 build_number=${GITHUB_RUN_NUMBER:-1}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build_number" =~ ^[0-9]+$ ]]
