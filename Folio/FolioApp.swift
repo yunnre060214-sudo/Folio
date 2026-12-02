@@ -9,17 +9,20 @@ struct FolioApp: App {
         WindowGroup {
             Shelf()
                 .environmentObject(library)
-                .tint(FolioColors.accent)
+                .tint(FolioColors.ink)
+                .preferredColorScheme(library.settings.paper == .dark ? .dark : .light)
         }
     }
 }
 
 enum FolioColors {
-    static let accent = Color(red: 0.20, green: 0.33, blue: 0.27)
-    static let shelf = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(white: 0.10, alpha: 1) :
-            UIColor(red: 0.962, green: 0.951, blue: 0.924, alpha: 1)
+    static let ink = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? .white : .black
     })
+    static let paper = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? .black : .white
+    })
+    static let toggle = Color(red: 0.00, green: 0.39, blue: 0.91)
 }
 
 private struct ReadingSession: Identifiable {
@@ -79,7 +82,7 @@ struct Shelf: View {
                         .disabled(busy)
                     Text("TXT、EPUB、Markdown")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(FolioColors.ink)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .padding(.leading, 30)
@@ -91,7 +94,7 @@ struct Shelf: View {
                             Button { open(book) } label: { shelfRow(book) }
                                 .buttonStyle(.plain)
                                 .contextMenu {
-                                    Button("删除书籍", role: .destructive) { pendingDelete = book }
+                                    Button("删除书籍") { pendingDelete = book }
                                 }
                             Divider().overlay(Color.primary.opacity(0.04))
                         }
@@ -100,7 +103,7 @@ struct Shelf: View {
                 }
             }
         }
-        .background(FolioColors.shelf.ignoresSafeArea())
+        .background(FolioColors.paper.ignoresSafeArea())
         .overlay(alignment: .bottom) {
             if busy {
                 HStack(spacing: 10) {
@@ -108,7 +111,7 @@ struct Shelf: View {
                     Text("正在导入").font(.footnote)
                 }
                 .padding(12)
-                .background(FolioColors.shelf, in: RoundedRectangle(cornerRadius: 10))
+                .background(FolioColors.paper, in: RoundedRectangle(cornerRadius: 10))
                 .padding(.bottom, 12)
             }
         }
@@ -121,7 +124,7 @@ struct Shelf: View {
         .confirmationDialog("删除书籍及其阅读记录？", isPresented: Binding(
             get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
         ), titleVisibility: .visible, presenting: pendingDelete) { item in
-            Button("删除《\(item.title)》", role: .destructive) { library.remove(item) }
+            Button("删除《\(item.title)》") { library.remove(item) }
         }
         .folioErrors(library)
         .task {
@@ -140,12 +143,12 @@ struct Shelf: View {
                     .lineLimit(2)
                 Text([book.author, book.format.name].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(FolioColors.ink)
             }
             Spacer(minLength: 12)
             Text(book.progress.formatted(.percent.precision(.fractionLength(0))))
                 .font(.system(size: 13, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(FolioColors.ink)
                 .accessibilityLabel("阅读进度 \(book.progress.formatted(.percent))")
         }
         .padding(.vertical, 19)

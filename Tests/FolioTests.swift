@@ -2,6 +2,46 @@ import XCTest
 @testable import Folio
 
 final class FolioTests: XCTestCase {
+    func testLegacyReadingThemesPreserveTypography() throws {
+        var old = ReadingSettings()
+        old.size = 27
+        old.lineSpacing = 19
+        let stored = try JSONEncoder().encode(old)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: stored) as? [String: Any])
+        for previousTheme in ["暖纸", "护眼"] {
+            json["paper"] = previousTheme
+            let settings = try JSONDecoder().decode(ReadingSettings.self, from: JSONSerialization.data(withJSONObject: json))
+            XCTAssertEqual(settings.paper, .white)
+            XCTAssertEqual(settings.size, 27)
+            XCTAssertEqual(settings.lineSpacing, 19)
+        }
+        let oldBook = Book(id: "old", title: "旧书", author: "", format: .txt, length: 100)
+        let data = try JSONEncoder().encode(oldBook)
+        XCTAssertNil(try JSONDecoder().decode(Book.self, from: data).typography)
+    }
+
+    @MainActor
+    func testTypographyPreviewUsesCurrentTextAndReflowsForNewSize() throws {
+        let line = "她在桥边等着天亮，眼前的江水倒映出两岸零星的灯火。\n"
+        let document = try TextImport.read("第1章 天明\n" + String(repeating: line, count: 80), markdown: false)
+        let chapter = document.chapters[0]
+        let source = document.text as NSString
+        let range = document.bodyRange(at: 0, in: source)
+        let anchor = chapter.bodyStart + (line as NSString).length * 5
+        var geometry = PageGeometry(width: 402, height: 490, topInset: 62, bottomInset: 0,
+                                    settings: ReadingSettings(), footerSpace: 15)
+        let before = Pagination(chapter: chapter, bodyRange: range, source: source, geometry: geometry, previewAt: anchor)
+        XCTAssertEqual(before.pages.count, 1)
+        XCTAssertEqual(before.sourceStart, anchor)
+        XCTAssertFalse(before.chapter.opensPage)
+        XCTAssertTrue(before.attributedPage(0, marks: []).string.hasPrefix("她在桥边"))
+        geometry.settings.size = 30
+        let after = Pagination(chapter: chapter, bodyRange: range, source: source, geometry: geometry, previewAt: anchor)
+        XCTAssertEqual(after.sourceStart, anchor)
+        XCTAssertLessThan(after.pages[0].length, before.pages[0].length)
+        XCTAssertEqual(ReadingSettings.Paper.dark.background, UIColor.black)
+    }
+
     func testMixedChineseChapterHeadingsAndSearch() throws {
         let book = try TextImport.read("""
         序章

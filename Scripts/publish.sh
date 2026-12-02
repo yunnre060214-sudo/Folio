@@ -45,7 +45,7 @@ feed = {
         "developerName": "Folio",
         "localizedDescription": "iPhone 本地小说阅读器。支持 TXT、EPUB 和 Markdown。",
         "iconURL": icon,
-        "tintColor": "334F43",
+        "tintColor": "000000",
         "version": version,
         "versionDate": date,
         "versionDescription": notes,

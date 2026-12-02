@@ -11,10 +11,11 @@ struct SettingsPanel: View {
         NavigationStack {
             Form {
                 Section("外观") {
-                    Picker("纸色", selection: setting(\.paper)) {
-                        ForEach(ReadingSettings.Paper.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    Toggle("夜间模式", isOn: Binding(
+                        get: { library.settings.paper == .dark },
+                        set: { library.setPaper($0 ? .dark : .white) }
+                    ))
+                    .tint(FolioColors.toggle)
                 }
                 Section {
                     Picker("字体", selection: setting(\.fontName)) {
@@ -46,6 +47,8 @@ struct SettingsPanel: View {
                     Link("查看 Folio 版本", destination: URL(string: "https://github.com/yunnre060214-sudo/Folio/releases/latest")!)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(FolioColors.paper)
             .navigationTitle("阅读设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
@@ -54,8 +57,12 @@ struct SettingsPanel: View {
             UTType(filenameExtension: "ttf") ?? .font,
             UTType(filenameExtension: "otf") ?? .font
         ]) { result in
-            do { try library.importFont(result.get()) }
-            catch {
+            do {
+                let face = try library.importFont(result.get())
+                var update = library.settings
+                update.fontName = face.name
+                library.set(update)
+            } catch {
                 if (error as NSError).code != NSUserCancelledError { fontError = error.localizedDescription }
             }
         }
@@ -80,7 +87,7 @@ struct SettingsPanel: View {
                 Spacer()
                 Text(library.settings[keyPath: field].formatted(.number.precision(.fractionLength(0))) + " pt")
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(FolioColors.ink)
             }
             Slider(value: setting(field), in: bounds, step: 1)
                 .accessibilityLabel(title)
@@ -107,7 +114,7 @@ struct DirectoryPanel: View {
                         Button { go(index) } label: {
                             Text(chapters[index].displayTitle)
                                 .fontWeight(index == current ? .semibold : .regular)
-                                .foregroundStyle(index == current ? FolioColors.accent : Color.primary)
+                                .foregroundStyle(FolioColors.ink)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
@@ -115,7 +122,7 @@ struct DirectoryPanel: View {
                         if editing {
                             Menu {
                                 Button("修改标题") { rename(index) }
-                                if index > 0 { Button("并入上一章", role: .destructive) { merge(index) } }
+                                if index > 0 { Button("并入上一章") { merge(index) } }
                             } label: { Image(systemName: "ellipsis").frame(width: 34, height: 30) }
                             .accessibilityLabel("编辑此章")
                         }
@@ -123,6 +130,8 @@ struct DirectoryPanel: View {
                     .id(index)
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background(FolioColors.paper)
                 .task { proxy.scrollTo(current, anchor: .center) }
             }
             .navigationTitle("目录")
@@ -160,16 +169,16 @@ struct MarksPanel: View {
                 let items = marks.filter { filter == nil || filter == $0.kind }.sorted { $0.offset < $1.offset }
                 if items.isEmpty {
                     Text("暂无记录")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(FolioColors.ink)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List(items) { mark in
                         Button { jump(mark.offset) } label: {
                             VStack(alignment: .leading, spacing: 7) {
-                                Text(mark.kind.title).font(.caption).foregroundStyle(.secondary)
+                                Text(mark.kind.title).font(.caption).foregroundStyle(FolioColors.ink)
                                 if !mark.note.isEmpty { Text(mark.note).foregroundStyle(.primary).lineLimit(3) }
                                 Text(mark.quote).font(mark.note.isEmpty ? .body : .footnote)
-                                    .foregroundStyle(mark.note.isEmpty ? .primary : .secondary)
+                                    .foregroundStyle(FolioColors.ink)
                                     .lineLimit(3)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -178,17 +187,20 @@ struct MarksPanel: View {
                         }
                         .buttonStyle(.plain)
                         .swipeActions {
-                            Button("删除", role: .destructive) { toRemove = mark }
-                            if mark.kind == .note { Button("编辑") { edit(mark) }.tint(FolioColors.accent) }
+                            Button("删除") { toRemove = mark }.tint(Color(white: 0.22))
+                            if mark.kind == .note { Button("编辑") { edit(mark) }.tint(Color(white: 0.37)) }
                         }
                         .contextMenu {
                             if mark.kind == .note { Button("编辑笔记") { edit(mark) } }
-                            Button("删除", role: .destructive) { toRemove = mark }
+                            Button("删除") { toRemove = mark }
                         }
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .background(FolioColors.paper)
                 }
             }
+            .background(FolioColors.paper)
             .navigationTitle("书签与笔记")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
@@ -196,7 +208,7 @@ struct MarksPanel: View {
         .confirmationDialog("删除这条记录？", isPresented: Binding(
             get: { toRemove != nil }, set: { if !$0 { toRemove = nil } }
         ), titleVisibility: .visible, presenting: toRemove) { mark in
-            Button("删除", role: .destructive) { remove(mark) }
+            Button("删除") { remove(mark) }
         }
     }
 }
@@ -219,7 +231,7 @@ struct NoteEditor: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text(mark.quote)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(FolioColors.ink)
                     .lineLimit(4)
                     .padding(.horizontal, 5)
                 Divider()
@@ -260,14 +272,14 @@ struct SearchPanel: View {
             Group {
                 if hits.isEmpty {
                     if busy { ProgressView() }
-                    else { Text(query.isEmpty ? "输入关键词" : "没有匹配的内容").foregroundStyle(.secondary) }
+                    else { Text(query.isEmpty ? "输入关键词" : "没有匹配的内容").foregroundStyle(FolioColors.ink) }
                 } else {
                     List(hits) { hit in
                         Button { jump(hit.offset) } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(document.chapters[document.index(containing: hit.offset)].displayTitle)
                                     .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(FolioColors.ink)
                                 Text(hit.excerpt).foregroundStyle(.primary).lineLimit(2)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -275,9 +287,12 @@ struct SearchPanel: View {
                         .buttonStyle(.plain)
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .background(FolioColors.paper)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(FolioColors.paper)
             .navigationTitle("全文搜索")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索当前书籍")

@@ -2,7 +2,7 @@ import CoreText
 import SwiftUI
 import UIKit
 
-struct ReadingSettings: Codable, Hashable {
+struct ReadingSettings: Codable, Hashable, Sendable {
     enum Typeface: String, CaseIterable {
         case song = "宋体"
         case system = "黑体"
@@ -25,28 +25,18 @@ struct ReadingSettings: Codable, Hashable {
 
     enum Paper: String, Codable, CaseIterable {
         case white = "白纸"
-        case warm = "暖纸"
-        case green = "护眼"
         case dark = "夜间"
 
-        var background: UIColor {
-            switch self {
-            case .white: return UIColor(red: 0.966, green: 0.966, blue: 0.973, alpha: 1)
-            case .warm: return UIColor(red: 0.957, green: 0.939, blue: 0.897, alpha: 1)
-            case .green: return UIColor(red: 0.888, green: 0.923, blue: 0.883, alpha: 1)
-            case .dark: return UIColor(red: 0.102, green: 0.110, blue: 0.105, alpha: 1)
-            }
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            // Upgrading a warm or green theme keeps all of the book's typography settings.
+            self = Self(rawValue: value) ?? .white
         }
 
-        var ink: UIColor {
-            self == .dark ? UIColor(white: 0.88, alpha: 1) : UIColor(white: 0.075, alpha: 1)
-        }
-        var secondary: Color {
-            self == .dark ? Color(white: 0.65) : Color(white: 0.38)
-        }
+        var background: UIColor { self == .dark ? .black : .white }
+        var ink: UIColor { self == .dark ? .white : .black }
         var selection: UIColor {
-            self == .dark ? UIColor(red: 0.42, green: 0.33, blue: 0.14, alpha: 1) :
-                UIColor(red: 0.98, green: 0.88, blue: 0.57, alpha: 1)
+            UIColor(white: self == .dark ? 0.25 : 0.87, alpha: 1)
         }
     }
 
@@ -154,10 +144,26 @@ final class Library: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
-    func set(_ key: WritableKeyPath<ReadingSettings, Double>, _ value: Double) {
-        var update = settings
-        update[keyPath: key] = value
-        set(update)
+    func readingSettings(for bookID: String) -> ReadingSettings {
+        var active = book(bookID)?.typography ?? settings
+        active.paper = settings.paper
+        return active
+    }
+
+    func setTypography(_ typography: ReadingSettings, for bookID: String) {
+        var updated = typography
+        updated.paper = settings.paper
+        if book(bookID)?.typography != nil {
+            change(bookID) { $0.typography = updated }
+        } else {
+            set(updated)
+        }
+    }
+
+    func setPaper(_ paper: ReadingSettings.Paper) {
+        var updated = settings
+        updated.paper = paper
+        set(updated)
     }
 
     func set(_ updated: ReadingSettings) {
@@ -167,7 +173,7 @@ final class Library: ObservableObject {
         catch { self.error = error.localizedDescription }
     }
 
-    func importFont(_ source: URL) throws {
+    func importFont(_ source: URL) throws -> FontFace {
         let access = source.startAccessingSecurityScopedResource()
         defer { if access { source.stopAccessingSecurityScopedResource() } }
         let ext = source.pathExtension.lowercased()
@@ -181,11 +187,7 @@ final class Library: ObservableObject {
             let faces = try register(url)
             if faces.allSatisfy({ fonts.contains($0) }) { try? files.removeItem(at: url) }
             else { fonts.append(contentsOf: faces.filter { !fonts.contains($0) }) }
-            if let face = faces.first {
-                var update = settings
-                update.fontName = face.name
-                set(update)
-            }
+            return faces[0]
         } catch {
             try? files.removeItem(at: url)
             throw error

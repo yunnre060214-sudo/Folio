@@ -7,13 +7,14 @@ struct PageGeometry: Hashable {
     var topInset: CGFloat
     var bottomInset: CGFloat
     var settings: ReadingSettings
+    var footerSpace: CGFloat = 37
 
     var margin: CGFloat { min(CGFloat(settings.margin), width / 5) }
     var bodyWidth: CGFloat { max(1, width - 2 * margin) }
     var fullHeight: CGFloat { height + topInset + bottomInset }
     var headerTop: CGFloat { max(24, fullHeight * 0.133 - topInset) }
-    var normalBodyTop: CGFloat { max(18, 60 - topInset) }
-    var bodyBottom: CGFloat { max(normalBodyTop + 40, height - 37) }
+    var normalBodyTop: CGFloat { max(53, 82 - topInset) }
+    var bodyBottom: CGFloat { max(normalBodyTop + 40, height - footerSpace) }
     var numberFont: UIFont { settings.font(size: min(31, max(23, settings.size * 1.12)), heading: true) }
     var titleFont: UIFont { settings.font(size: min(36, max(27, settings.size * 1.35)), heading: true) }
     var font: UIFont { settings.font(size: settings.size) }
@@ -54,11 +55,22 @@ struct Pagination {
     let geometry: PageGeometry
 
     @MainActor
-    init(chapter: Chapter, bodyRange: NSRange, source: NSString, geometry: PageGeometry) {
+    init(chapter original: Chapter, bodyRange: NSRange, source: NSString, geometry: PageGeometry,
+         previewAt offset: Int? = nil) {
+        var chapter = original
+        let range: NSRange
+        if let offset, bodyRange.length > 0, offset > bodyRange.location {
+            let anchor = min(offset, NSMaxRange(bodyRange) - 1)
+            let start = source.rangeOfComposedCharacterSequence(at: anchor).location
+            range = NSRange(location: start, length: NSMaxRange(bodyRange) - start)
+            chapter.opensPage = false
+        } else {
+            range = bodyRange
+        }
         self.chapter = chapter
-        self.sourceStart = bodyRange.location
+        self.sourceStart = range.location
         self.geometry = geometry
-        let input = source.substring(with: bodyRange)
+        let input = source.substring(with: range)
         let text = NSMutableAttributedString(string: input, attributes: geometry.attributes)
         // Hide indentation already present in imported prose while retaining its character offsets.
         let string = input as NSString
@@ -74,6 +86,12 @@ struct Pagination {
                 text.addAttribute(.font, value: UIFont.systemFont(ofSize: 0.1), range: leading)
             }
             cursor = lineEnd
+        }
+        if range.location > bodyRange.location, source.character(at: range.location - 1) != 10 {
+            var firstEnd = 0
+            string.getLineStart(nil, end: &firstEnd, contentsEnd: nil, for: NSRange(location: 0, length: 0))
+            text.addAttribute(.paragraphStyle, value: geometry.style(continuing: true),
+                              range: NSRange(location: 0, length: firstEnd))
         }
         self.text = text
         guard text.length > 0 else {
@@ -110,6 +128,7 @@ struct Pagination {
                 length = NSMaxRange(string.rangeOfComposedCharacterSequence(at: covered + length - 1)) - covered
             }
             ranges.append(NSRange(location: covered, length: length))
+            if offset != nil { break }
             covered += length
         }
         pages = ranges
@@ -220,6 +239,7 @@ final class ReadingPageView: UIView {
 struct PageText: UIViewRepresentable {
     let content: NSAttributedString
     let size: CGSize
+    let ink: UIColor
     let canSplit: Bool
     var onMark: (ReadingMark.Kind, NSRange) -> Void
     var onSplit: (Int) -> Void
@@ -241,6 +261,7 @@ struct PageText: UIViewRepresentable {
         context.coordinator.parent = self
         view.setPageSize(size)
         let textView = view.textView
+        textView.tintColor = ink
         if textView.attributedText?.isEqual(to: content) != true {
             textView.attributedText = content
             textView.selectedRange = NSRange(location: 0, length: 0)

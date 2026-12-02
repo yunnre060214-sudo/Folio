@@ -87,6 +87,7 @@ struct Book: Identifiable, Codable, Equatable {
     var position: Int = 0
     var opened: Date = .now
     var marks: [ReadingMark] = []
+    var typography: ReadingSettings?
 
     var progress: Double {
         min(1, Double(position) / Double(max(length - 1, 1)))
