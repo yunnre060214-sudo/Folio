@@ -32,18 +32,20 @@ build_number=${GITHUB_RUN_NUMBER:-1}
 xcodegen generate
 if [[ "${1:-}" != --package-only && ( "${GITHUB_ACTIONS:-}" == true || "${1:-}" == --test ) ]]; then
     simulator=$(xcrun simctl list devices available -j | python3 -c '
-import json, sys
+import json, re, sys
 devices = json.load(sys.stdin)["devices"]
-runtimes = sorted((r for r in devices if ".iOS-" in r),
-                  key=lambda r: tuple(map(int, r.split(".iOS-")[1].split("-"))), reverse=True)
-for runtime in runtimes:
-    phones = [d for d in devices[runtime] if d["name"].startswith("iPhone")]
-    if phones:
-        phone = next((d for d in phones if d["name"] == "iPhone 17"), phones[0])
-        print(phone["udid"])
-        break
-else:
+candidates = []
+for runtime, items in devices.items():
+    match = re.search(r"\.iOS-(\d+(?:-\d+)*)(?:-|$)", runtime)
+    if not match:
+        continue
+    version = tuple(map(int, match[1].split("-")))
+    for phone in items:
+        if phone.get("isAvailable", True) and phone["name"].startswith("iPhone"):
+            candidates.append((version, phone["name"] == "iPhone 17", phone["state"] == "Booted", phone["udid"]))
+if not candidates:
     sys.exit("An available iPhone simulator is required")
+print(max(candidates)[-1])
 ')
     xcrun simctl boot "$simulator" 2>/dev/null || true
     xcodebuild -project Folio.xcodeproj -scheme Folio \

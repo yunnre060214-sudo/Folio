@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-struct PageGeometry: Hashable {
+struct PageGeometry: Hashable, Sendable {
     var width: CGFloat
     var height: CGFloat
     var topInset: CGFloat
@@ -9,12 +9,13 @@ struct PageGeometry: Hashable {
     var settings: ReadingSettings
     var footerSpace: CGFloat = 37
 
-    var margin: CGFloat { min(CGFloat(settings.margin), width / 5) }
-    var bodyWidth: CGFloat { max(1, width - 2 * margin) }
+    var leftMargin: CGFloat { min(settings.leftMargin, width / 5) }
+    var rightMargin: CGFloat { min(settings.rightMargin, width / 5) }
+    var bodyWidth: CGFloat { max(1, width - leftMargin - rightMargin) }
     var fullHeight: CGFloat { height + topInset + bottomInset }
-    var headerTop: CGFloat { max(24, fullHeight * 0.133 - topInset) }
-    var normalBodyTop: CGFloat { max(53, 82 - topInset) }
-    var bodyBottom: CGFloat { max(normalBodyTop + 40, height - footerSpace) }
+    var headerTop: CGFloat { max(58, fullHeight * 0.133 - topInset) }
+    var normalBodyTop: CGFloat { max(54, 82 - topInset) + (settings.topPadding ?? 0) }
+    var bodyBottom: CGFloat { max(normalBodyTop + font.lineHeight + 8, height - footerSpace - (settings.bottomPadding ?? 0)) }
     var numberFont: UIFont { settings.font(size: min(31, max(23, settings.size * 1.12)), heading: true) }
     var titleFont: UIFont { settings.font(size: min(36, max(27, settings.size * 1.35)), heading: true) }
     var font: UIFont { settings.font(size: settings.size) }
@@ -28,8 +29,8 @@ struct PageGeometry: Hashable {
         ).height) + 16)
         let numberHeight = chapter.number.isEmpty ? 0 : numberFont.lineHeight + (chapter.title.isEmpty ? 0 : 21)
         let clearance = headerTop + numberHeight + (chapter.title.isEmpty ? 0 : titleHeight) + 20
-        let midpoint = fullHeight / 2 - topInset - (font.lineHeight - font.ascender) / 2
-        return min(bodyBottom - font.lineHeight - 8, max(midpoint, clearance))
+        let midpoint = fullHeight / 2 - topInset - (font.lineHeight - font.ascender) / 2 + (settings.topPadding ?? 0)
+        return min(bodyBottom - font.lineHeight - 8, max(normalBodyTop, midpoint, clearance))
     }
 
     func style(continuing: Bool = false) -> NSParagraphStyle {
@@ -37,26 +38,28 @@ struct PageGeometry: Hashable {
         style.lineSpacing = settings.lineSpacing
         style.paragraphSpacing = settings.paragraphSpacing
         style.firstLineHeadIndent = continuing ? 0 : settings.indent.count * settings.size
+        style.alignment = settings.justifyText == false ? .natural : .justified
         style.lineBreakMode = .byWordWrapping
         style.lineBreakStrategy = .hangulWordPriority
         return style
     }
 
     var attributes: [NSAttributedString.Key: Any] {
-        [.font: font, .foregroundColor: settings.paper.ink, .paragraphStyle: style()]
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: style()]
+        if let tracking = settings.tracking, tracking != 0 { attributes[.kern] = tracking }
+        return attributes
     }
 }
 
-struct Pagination {
+// The source is an immutable NSString bridged from the canonical book text.
+struct PaginationInput: @unchecked Sendable {
     let chapter: Chapter
-    let sourceStart: Int
-    let text: NSAttributedString
-    let pages: [NSRange]
-    let geometry: PageGeometry
+    let source: NSString
+    let range: NSRange
+    let isContinuation: Bool
+    let isPreview: Bool
 
-    @MainActor
-    init(chapter original: Chapter, bodyRange: NSRange, source: NSString, geometry: PageGeometry,
-         previewAt offset: Int? = nil) {
+    init(chapter original: Chapter, bodyRange: NSRange, source: NSString, previewAt offset: Int? = nil) {
         var chapter = original
         let range: NSRange
         if let offset, bodyRange.length > 0, offset > bodyRange.location {
@@ -68,56 +71,266 @@ struct Pagination {
             range = bodyRange
         }
         self.chapter = chapter
-        self.sourceStart = range.location
+        self.source = source
+        self.range = range
+        isPreview = offset != nil
+        isContinuation = range.location > 0 && range.length > 0 &&
+            (range.location > bodyRange.location || !chapter.opensPage) &&
+            !followsLineBreak(in: source, at: range.location)
+    }
+}
+
+private struct PageSourceMap: Sendable {
+    struct Gap: Sendable {
+        let start: Int
+        let end: Int
+        let displayOffset: Int
+    }
+
+    let gaps: [Gap]
+
+    init(text: NSString, compact: Bool) throws {
+        guard compact else { gaps = []; return }
+        var gaps: [Gap] = []
+        var cursor = 0
+        var previous: NSRange?
+        var blank: NSRange?
+        while cursor < text.length {
+            try Task.checkCancellation()
+            var end = 0
+            var contentsEnd = 0
+            text.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: cursor, length: 0))
+            let line = NSRange(location: cursor, length: contentsEnd - cursor)
+            let visible = text.rangeOfCharacter(from: CharacterSet.whitespaces.inverted, range: line)
+            if visible.location == NSNotFound {
+                if previous != nil, blank == nil { blank = NSRange(location: cursor, length: end - cursor) }
+                else { previous = nil }
+            } else {
+                if let previous, let blank,
+                   text.rangeOfCharacter(from: .alphanumerics, range: previous).location != NSNotFound,
+                   text.rangeOfCharacter(from: .alphanumerics, range: line).location != NSNotFound {
+                    let omitted = gaps.last.map { $0.end - $0.displayOffset } ?? 0
+                    gaps.append(Gap(start: blank.location, end: NSMaxRange(blank), displayOffset: blank.location - omitted))
+                }
+                previous = line
+                blank = nil
+            }
+            cursor = end
+        }
+        self.gaps = gaps
+    }
+
+    func projected(_ text: NSString) throws -> String {
+        guard !gaps.isEmpty else { return text as String }
+        var output = ""
+        var start = 0
+        for gap in gaps {
+            try Task.checkCancellation()
+            output += text.substring(with: NSRange(location: start, length: gap.start - start))
+            start = gap.end
+        }
+        output += text.substring(from: start)
+        return output
+    }
+
+    func sourceOffset(_ display: Int, afterGap: Bool = true) -> Int {
+        let index = lastGap { $0.displayOffset < display || (afterGap && $0.displayOffset == display) }
+        guard let index else { return display }
+        let gap = gaps[index]
+        return display + gap.end - gap.displayOffset
+    }
+
+    func displayOffset(_ source: Int) -> Int {
+        guard let index = lastGap(where: { $0.start <= source }) else { return source }
+        let gap = gaps[index]
+        return gap.displayOffset + max(0, source - gap.end)
+    }
+
+    private func lastGap(where precedes: (Gap) -> Bool) -> Int? {
+        var low = 0
+        var high = gaps.count
+        while low < high {
+            let middle = (low + high) / 2
+            if precedes(gaps[middle]) { low = middle + 1 }
+            else { high = middle }
+        }
+        return low == 0 ? nil : low - 1
+    }
+
+    var estimatedBytes: Int { gaps.count * MemoryLayout<Gap>.stride }
+}
+
+// All stored text and attributes are immutable. Each calculation owns its TextKit stack.
+struct Pagination: @unchecked Sendable {
+    enum Goal: Sendable {
+        case complete
+        case offset(Int)
+        case page(Int)
+    }
+
+    let id: UUID
+    let chapter: Chapter
+    let sourceStart: Int
+    let text: NSAttributedString
+    private var measuredPages: [NSRange] = []
+    private(set) var pages: ArraySlice<NSRange> = []
+    let geometry: PageGeometry
+    let openingTop: CGFloat
+    let normalTop: CGFloat
+    let bottom: CGFloat
+    private let plainText: NSString
+    private let sourceMap: PageSourceMap
+    private static let tailReserve = 2
+
+    var isComplete: Bool { pages.count == measuredPages.count }
+    var estimatedBytes: Int { text.length * 4 + measuredPages.count * 16 + sourceMap.estimatedBytes }
+
+    init(chapter: Chapter, bodyRange: NSRange, source: NSString, geometry: PageGeometry,
+         previewAt offset: Int? = nil) throws {
+        try self.init(input: PaginationInput(chapter: chapter, bodyRange: bodyRange, source: source,
+                                             previewAt: offset), geometry: geometry)
+    }
+
+    init(input: PaginationInput, geometry: PageGeometry, goal: Goal = .complete) throws {
+        try Task.checkCancellation()
+        var range = input.range
+        // A preview needs only the first page. Start with a small window and grow it if it all fits.
+        if input.isPreview, range.length > 2_048 {
+            range.length = NSMaxRange(input.source.rangeOfComposedCharacterSequence(at: range.location + 2_047)) - range.location
+        }
+        while true {
+            let layout = try Pagination(input: input, range: range, geometry: geometry, goal: goal)
+            if !input.isPreview || NSMaxRange(range) == NSMaxRange(input.range) ||
+                NSMaxRange(layout.pages[0]) < layout.text.length {
+                self = layout
+                return
+            }
+            let end = min(NSMaxRange(input.range), range.location + range.length * 2)
+            range.length = NSMaxRange(input.source.rangeOfComposedCharacterSequence(at: end - 1)) - range.location
+        }
+    }
+
+    private init(input: PaginationInput, range: NSRange, geometry: PageGeometry, goal: Goal) throws {
+        try Task.checkCancellation()
+        id = UUID()
+        let trace = ReadingTrace.signposter.beginInterval("Pagination", "\(input.isPreview ? "preview" : "chapter", privacy: .public), \(range.length) UTF-16 units")
+        defer { ReadingTrace.signposter.endInterval("Pagination", trace) }
+        chapter = input.chapter
+        sourceStart = input.range.location
         self.geometry = geometry
-        let input = source.substring(with: range)
-        let text = NSMutableAttributedString(string: input, attributes: geometry.attributes)
+        openingTop = geometry.bodyTop(for: input.chapter, opening: true)
+        normalTop = geometry.normalBodyTop
+        bottom = geometry.bodyBottom
+        let original = input.source.substring(with: range) as NSString
+        let sourceMap = try PageSourceMap(text: original, compact: geometry.settings.compactBlankLines == true)
+        self.sourceMap = sourceMap
+        let body = try sourceMap.projected(original)
+        let string = body as NSString
+        plainText = string
+        let text = NSMutableAttributedString(string: body, attributes: geometry.attributes)
+        let isContinuation = input.isContinuation
+        let indentFont = UIFont.systemFont(ofSize: 0.1)
         // Hide indentation already present in imported prose while retaining its character offsets.
-        let string = input as NSString
         var cursor = 0
         while cursor < string.length {
+            try Task.checkCancellation()
             var lineEnd = 0
             var contentsEnd = 0
             string.getLineStart(nil, end: &lineEnd, contentsEnd: &contentsEnd, for: NSRange(location: cursor, length: 0))
             var end = cursor
-            while end < contentsEnd && [32, 9, 0x3000].contains(string.character(at: end)) { end += 1 }
-            if end > cursor, end < contentsEnd {
+            while end < contentsEnd && [32, 9, 0x3000].contains(string.character(at: end)) {
+                if end.isMultiple(of: 1_024) { try Task.checkCancellation() }
+                end += 1
+            }
+            if end > cursor, end < contentsEnd, cursor > 0 || !isContinuation {
                 let leading = NSRange(location: cursor, length: end - cursor)
-                text.addAttribute(.font, value: UIFont.systemFont(ofSize: 0.1), range: leading)
+                text.addAttribute(.font, value: indentFont, range: leading)
+                text.removeAttribute(.kern, range: leading)
             }
             cursor = lineEnd
         }
-        if range.location > bodyRange.location, source.character(at: range.location - 1) != 10 {
+        if isContinuation {
             var firstEnd = 0
             string.getLineStart(nil, end: &firstEnd, contentsEnd: nil, for: NSRange(location: 0, length: 0))
             text.addAttribute(.paragraphStyle, value: geometry.style(continuing: true),
                               range: NSRange(location: 0, length: firstEnd))
         }
-        self.text = text
-        guard text.length > 0 else {
-            pages = [NSRange(location: 0, length: 0)]
-            return
+        self.text = NSAttributedString(attributedString: text)
+        let ranges = try pageRanges(through: goal, startingWith: [], preview: input.isPreview)
+        measuredPages = ranges
+        pages = Self.readablePages(ranges, textLength: text.length, preview: input.isPreview)
+    }
+
+    private init(extending base: Pagination, through goal: Goal) throws {
+        id = base.id
+        chapter = base.chapter
+        sourceStart = base.sourceStart
+        text = base.text
+        plainText = base.plainText
+        sourceMap = base.sourceMap
+        geometry = base.geometry
+        openingTop = base.openingTop
+        normalTop = base.normalTop
+        bottom = base.bottom
+        let ranges = try base.pageRanges(through: goal, startingWith: base.measuredPages, preview: false)
+        measuredPages = ranges
+        pages = Self.readablePages(ranges, textLength: text.length, preview: false)
+    }
+
+    func extended(through goal: Goal) throws -> Pagination {
+        if covers(goal) { return self }
+        return try Pagination(extending: self, through: goal)
+    }
+
+    func covers(_ goal: Goal) -> Bool {
+        if isComplete { return true }
+        switch goal {
+        case .complete: return false
+        case .offset(let offset):
+            return sourceMap.displayOffset(max(0, offset - sourceStart)) < NSMaxRange(pages[pages.count - 1])
+        case .page(let index): return pages.indices.contains(index)
         }
-        let measuringPage = ReadingPageView()
-        var ranges: [NSRange] = []
-        var covered = 0
+    }
+
+    private static func readablePages(_ ranges: [NSRange], textLength: Int, preview: Bool) -> ArraySlice<NSRange> {
+        if preview || ranges.last.map(NSMaxRange) == textLength { return ranges[...] }
+        // Keep the two potential tail pages private until it is safe to publish their boundaries.
+        return ranges.dropLast(tailReserve)
+    }
+
+    private func pageRanges(through goal: Goal, startingWith previous: [NSRange], preview: Bool) throws -> [NSRange] {
+        guard text.length > 0 else {
+            return [NSRange(location: 0, length: 0)]
+        }
+        let string = plainText
+        let measuringPage = PageMeasurer(width: geometry.bodyWidth)
+        var ranges = previous
+        var covered = ranges.last.map(NSMaxRange) ?? 0
+        let targetDisplay: Int?
+        switch goal {
+        case .offset(let offset):
+            targetDisplay = min(text.length - 1, sourceMap.displayOffset(max(0, offset - sourceStart)))
+        default: targetDisplay = nil
+        }
         while covered < text.length {
-            let top = geometry.bodyTop(for: chapter, opening: ranges.isEmpty)
-            let size = CGSize(width: geometry.bodyWidth, height: geometry.bodyBottom - top)
-            measuringPage.setPageSize(size)
+            try Task.checkCancellation()
+            let height = bottom - (ranges.isEmpty ? openingTop : normalTop)
             let minimum = string.rangeOfComposedCharacterSequence(at: covered).length
             var length = min(text.length - covered, 1_024)
             length = NSMaxRange(string.rangeOfComposedCharacterSequence(at: covered + length - 1)) - covered
             while true {
+                try Task.checkCancellation()
                 let probe = NSRange(location: covered, length: length)
-                let content = Self.slice(text, in: probe, geometry: geometry)
-                let fits = measuringPage.visibleLength(of: content, height: size.height)
+                let content = Self.slice(text, source: string, in: probe, geometry: geometry)
+                let fits = measuringPage.visibleEnd(of: content, height: height)
                 if fits < length {
                     // Check the exact slice again, since ending a paragraph at a page break can move its last line.
                     length = max(fits, minimum)
                     while length > minimum {
-                        let page = Self.slice(text, in: NSRange(location: covered, length: length), geometry: geometry)
-                        let visible = measuringPage.visibleLength(of: page, height: size.height)
+                        try Task.checkCancellation()
+                        let page = Self.slice(text, source: string, in: NSRange(location: covered, length: length),
+                                              geometry: geometry)
+                        let visible = measuringPage.visibleEnd(of: page, height: height)
                         guard visible < length else { break }
                         length = max(visible, minimum)
                     }
@@ -128,14 +341,61 @@ struct Pagination {
                 length = NSMaxRange(string.rangeOfComposedCharacterSequence(at: covered + length - 1)) - covered
             }
             ranges.append(NSRange(location: covered, length: length))
-            if offset != nil { break }
             covered += length
+            if preview { break }
+            let readyCount = ranges.count - Self.tailReserve
+            // Prepare a few nearby pages along with the target to keep repeated turns responsive.
+            if readyCount >= 4 {
+                switch goal {
+                case .offset where targetDisplay.map({ NSMaxRange(ranges[readyCount - 4]) > $0 }) == true:
+                    if covered < text.length { return ranges }
+                case .page(let index) where readyCount > index + 3:
+                    if covered < text.length { return ranges }
+                default: break
+                }
+            }
         }
-        pages = ranges
+        if !preview, ranges.count > 1 {
+            // Give a final page with a single line one more line if both pages still fit.
+            let lastIndex = ranges.count - 1
+            let last = ranges[lastIndex]
+            let previous = ranges[lastIndex - 1]
+            let pageHeight = bottom - normalTop
+            let lastPage = Self.slice(text, source: string, in: last, geometry: geometry)
+            if measuringPage.lineEnds(of: lastPage, height: pageHeight).count == 1 {
+                let precedingHeight = lastIndex == 1 ? bottom - openingTop : pageHeight
+                let precedingPage = Self.slice(text, source: string, in: previous, geometry: geometry)
+                let lines = measuringPage.lineEnds(of: precedingPage, height: precedingHeight)
+                if lines.count > 2 {
+                    let split = lines[lines.count - 2]
+                    let head = NSRange(location: previous.location, length: split)
+                    let tail = NSRange(location: NSMaxRange(head), length: text.length - NSMaxRange(head))
+                    let tailPage = Self.slice(text, source: string, in: tail, geometry: geometry)
+                    let tailLines = measuringPage.lineEnds(of: tailPage, height: pageHeight)
+                    if tailLines.count > 1, tailLines.last == tail.length,
+                       measuringPage.lineEnds(of: Self.slice(text, source: string, in: head, geometry: geometry),
+                                              height: precedingHeight).last == head.length {
+                        ranges[lastIndex - 1] = head
+                        ranges[lastIndex] = tail
+                    }
+                }
+            }
+        }
+        try Task.checkCancellation()
+        return ranges
+    }
+
+    static func prepare(input: PaginationInput, geometry: PageGeometry, priority: TaskPriority) async -> Pagination? {
+        let work = Task.detached(priority: priority) { try? Pagination(input: input, geometry: geometry) }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
     }
 
     func page(containing offset: Int) -> Int {
-        let local = max(0, offset - sourceStart)
+        let local = sourceMap.displayOffset(max(0, offset - sourceStart))
         var low = 0
         var high = pages.count
         while low < high {
@@ -147,37 +407,101 @@ struct Pagination {
     }
 
     func absoluteStart(of page: Int) -> Int {
-        page == 0 ? chapter.start : sourceStart + pages[page].location
+        page == 0 ? chapter.start : sourceRange(of: page).location
     }
 
-    func attributedPage(_ index: Int, marks: [ReadingMark]) -> NSAttributedString {
+    func sourceRange(of page: Int) -> NSRange {
+        let range = pages[page]
+        let start = sourceMap.sourceOffset(range.location)
+        return NSRange(location: sourceStart + start, length: sourceMap.sourceOffset(NSMaxRange(range)) - start)
+    }
+
+    func sourceSelection(on page: Int, range: NSRange) -> NSRange {
+        let start = pages[page].location + range.location
+        let first = sourceMap.sourceOffset(start)
+        let end = sourceMap.sourceOffset(start + range.length, afterGap: false)
+        return NSRange(location: sourceStart + first, length: max(0, end - first))
+    }
+
+    func attributedPage(_ index: Int, marks: [ReadingMark], paper: ReadingSettings.Paper = .white,
+                        searchMatch: NSRange? = nil) -> NSAttributedString {
         let range = pages[index]
-        let result = Self.slice(text, in: range, geometry: geometry)
-        let absolute = NSRange(location: sourceStart + range.location, length: range.length)
+        let result = Self.slice(text, source: plainText, in: range, geometry: geometry)
+        result.addAttribute(.foregroundColor, value: paper.ink, range: NSRange(location: 0, length: result.length))
         for mark in marks where mark.kind != .bookmark {
-            let overlap = NSIntersectionRange(absolute, NSRange(location: mark.offset, length: mark.length))
-            if overlap.length > 0 {
-                let local = NSRange(location: overlap.location - absolute.location, length: overlap.length)
-                result.addAttribute(.backgroundColor, value: geometry.settings.paper.selection, range: local)
+            if let local = overlap(of: mark.offset, end: mark.endOffset, with: range) {
+                result.addAttribute(.backgroundColor, value: paper.selection, range: local)
                 if mark.kind == .note {
                     result.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: local)
                 }
             }
         }
+        if let searchMatch, let local = overlap(of: searchMatch.location, end: NSMaxRange(searchMatch), with: range) {
+            result.addAttribute(.backgroundColor, value: paper.searchHighlight, range: local)
+        }
         return result
     }
 
-    private static func slice(_ text: NSAttributedString, in range: NSRange,
+    private func overlap(of offset: Int, end: Int, with page: NSRange) -> NSRange? {
+        let start = sourceMap.displayOffset(max(offset, sourceStart) - sourceStart)
+        let end = sourceMap.displayOffset(max(end, sourceStart) - sourceStart)
+        let intersection = NSIntersectionRange(page, NSRange(location: start, length: max(0, end - start)))
+        guard intersection.length > 0 else { return nil }
+        return NSRange(location: intersection.location - page.location, length: intersection.length)
+    }
+
+    private static func slice(_ text: NSAttributedString, source: NSString, in range: NSRange,
                               geometry: PageGeometry) -> NSMutableAttributedString {
         let result = NSMutableAttributedString(attributedString: text.attributedSubstring(from: range))
-        let source = text.string as NSString
-        if range.location > 0, range.length > 0, source.character(at: range.location - 1) != 10 {
+        if range.location > 0, range.length > 0, !followsLineBreak(in: source, at: range.location) {
             var firstEnd = 0
             (result.string as NSString).getLineStart(nil, end: &firstEnd, contentsEnd: nil, for: NSRange(location: 0, length: 0))
             result.addAttribute(.paragraphStyle, value: geometry.style(continuing: true),
                                 range: NSRange(location: 0, length: firstEnd))
         }
         return result
+    }
+}
+
+private func followsLineBreak(in source: NSString, at offset: Int) -> Bool {
+    switch source.character(at: offset - 1) {
+    case 10, 13, 0x2028, 0x2029: return true
+    default: return false
+    }
+}
+
+private final class PageMeasurer {
+    private let storage = NSTextStorage()
+    private let layout = NSLayoutManager()
+    private let container: NSTextContainer
+    private let width: CGFloat
+
+    init(width: CGFloat) {
+        self.width = width
+        container = NSTextContainer(size: .zero)
+        container.lineFragmentPadding = 0
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+    }
+
+    func lineEnds(of text: NSAttributedString, height: CGFloat) -> [Int] {
+        prepare(text, height: height)
+        return visibleLineEnds(in: layout, container: container, text: text, height: height)
+    }
+
+    func visibleEnd(of text: NSAttributedString, height: CGFloat) -> Int {
+        prepare(text, height: height)
+        var last: NSRange?
+        forEachVisibleLine(in: layout, container: container, height: height) { last = $0 }
+        guard let last else { return 0 }
+        return characterEnd(of: last, in: layout, source: text.string as NSString)
+    }
+
+    private func prepare(_ text: NSAttributedString, height: CGFloat) {
+        // TextKit also checks the full line fragment, including paragraph spacing, against the viewport.
+        let size = CGSize(width: width, height: height)
+        if container.size != size { container.size = size }
+        storage.setAttributedString(text)
     }
 }
 
@@ -204,42 +528,61 @@ final class ReadingPageView: UIView {
     required init?(coder: NSCoder) { fatalError("Use init()") }
 
     func setPageSize(_ size: CGSize) {
-        // Use the pagination width even if SwiftUI measures the host before assigning its final frame.
-        // Give TextKit room to lay out a trailing blank line without changing the visible viewport.
-        let containerSize = CGSize(width: size.width, height: 100_000)
-        if textView.textContainer.size != containerSize {
-            textView.textContainer.size = containerSize
+        // Use the pagination size even if SwiftUI has not sized the host yet.
+        if textView.textContainer.size != size {
+            textView.textContainer.size = size
         }
         let frame = CGRect(origin: .zero, size: size)
         if textView.frame != frame { textView.frame = frame }
     }
 
     func visibleLength(of text: NSAttributedString, height: CGFloat) -> Int {
+        lineEnds(of: text, height: height).last ?? 0
+    }
+
+    func lineEnds(of text: NSAttributedString, height: CGFloat) -> [Int] {
         textView.attributedText = text
         textView.layoutIfNeeded()
-        let layout = textView.layoutManager
-        let container = textView.textContainer
-        layout.ensureLayout(for: container)
-        let glyphs = layout.glyphRange(for: container)
-        var end = 0
-        layout.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, line, stop in
-            guard used.maxY <= height + 0.25 else {
-                stop.pointee = true
-                return
-            }
-            end = NSMaxRange(layout.characterRange(forGlyphRange: line, actualGlyphRange: nil))
-        }
-        if end > 0, end < text.length {
-            return (text.string as NSString).rangeOfComposedCharacterSequence(at: end).location
-        }
-        return end
+        return visibleLineEnds(in: textView.layoutManager, container: textView.textContainer, text: text, height: height)
     }
 }
 
+private func visibleLineEnds(in layout: NSLayoutManager, container: NSTextContainer,
+                             text: NSAttributedString, height: CGFloat) -> [Int] {
+    let source = text.string as NSString
+    var ends: [Int] = []
+    forEachVisibleLine(in: layout, container: container, height: height) { line in
+        let boundary = characterEnd(of: line, in: layout, source: source)
+        if boundary > (ends.last ?? 0) { ends.append(boundary) }
+    }
+    return ends
+}
+
+private func forEachVisibleLine(in layout: NSLayoutManager, container: NSTextContainer, height: CGFloat,
+                                _ body: @escaping (NSRange) -> Void) {
+    layout.ensureLayout(for: container)
+    let glyphs = layout.glyphRange(for: container)
+    layout.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, line, stop in
+        guard used.maxY <= height + 0.25 else {
+            stop.pointee = true
+            return
+        }
+        body(line)
+    }
+}
+
+private func characterEnd(of line: NSRange, in layout: NSLayoutManager, source: NSString) -> Int {
+    let end = NSMaxRange(layout.characterRange(forGlyphRange: line, actualGlyphRange: nil))
+    return end < source.length ? source.rangeOfComposedCharacterSequence(at: end).location : end
+}
+
 struct PageText: UIViewRepresentable {
-    let content: NSAttributedString
+    let pagination: Pagination
+    let index: Int
+    let marks: [ReadingMark]
     let size: CGSize
-    let ink: UIColor
+    let paper: ReadingSettings.Paper
+    let searchMatch: NSRange?
     let canSplit: Bool
     var onMark: (ReadingMark.Kind, NSRange) -> Void
     var onSplit: (Int) -> Void
@@ -258,19 +601,29 @@ struct PageText: UIViewRepresentable {
     }
 
     func updateUIView(_ view: ReadingPageView, context: Context) {
-        context.coordinator.parent = self
+        let coordinator = context.coordinator
+        let previous = coordinator.parent
+        coordinator.parent = self
         view.setPageSize(size)
         let textView = view.textView
-        textView.tintColor = ink
+        textView.tintColor = paper.ink
+        let sameText = coordinator.didRender && previous.pagination.id == pagination.id && previous.index == index
+        let sameMarks = previous.marks == marks && previous.searchMatch == searchMatch
+        guard !sameText || !sameMarks || previous.paper != paper else { return }
+        coordinator.didRender = true
+        let content = pagination.attributedPage(index, marks: marks, paper: paper, searchMatch: searchMatch)
         if textView.attributedText?.isEqual(to: content) != true {
+            let selection = sameText && sameMarks ? textView.selectedRange : NSRange(location: 0, length: 0)
             textView.attributedText = content
-            textView.selectedRange = NSRange(location: 0, length: 0)
+            textView.selectedRange = selection
             textView.setContentOffset(.zero, animated: false)
+            textView.layoutManager.ensureLayout(for: textView.textContainer)
         }
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: PageText
+        var didRender = false
         init(parent: PageText) { self.parent = parent }
 
         func textViewDidChangeSelection(_ textView: UITextView) {

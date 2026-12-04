@@ -18,16 +18,18 @@ with zipfile.ZipFile(ipa) as archive:
     require(info["CFBundleShortVersionString"] == version, "Version does not match")
     require(info["CFBundleVersion"] == build, "Build number does not match")
     require(info["CFBundleSupportedPlatforms"] == ["iPhoneOS"], "IPA must target an iPhone")
+    require(info.get("MinimumOSVersion") == "17.0", "The IPA must support iOS 17.0")
+    require(info.get("CADisableMinimumFrameDurationOnPhone") is True, "High refresh rate is not enabled")
     require(base + "Assets.car" in archive.namelist(), "App icon assets are missing")
     executable = archive.read(base + info["CFBundleExecutable"])
     magic, cpu, _, file_type, commands, _, _, _ = struct.unpack_from("<8I", executable)
     require(magic == 0xFEEDFACF and cpu == 0x0100000C and file_type == 2, "Expected an arm64 Mach-O executable")
     offset = 32
-    platforms = []
+    build_targets = []
     for _ in range(commands):
         command, length = struct.unpack_from("<2I", executable, offset)
         if command == 0x32:
-            platforms.append(struct.unpack_from("<I", executable, offset + 8)[0])
+            build_targets.append(struct.unpack_from("<II", executable, offset + 8))
         offset += length
-    require(platforms == [2], "Executable does not target iOS devices")
+    require(build_targets == [(2, 17 << 16)], "Executable must target iOS 17.0 on an iPhone")
 print(f"Verified {ipa}")

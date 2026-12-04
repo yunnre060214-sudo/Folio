@@ -1,49 +1,17 @@
 import Foundation
-import CoreFoundation
-import CryptoKit
-
-enum BookLoader {
-    static let fileLimit = 80 * 1_024 * 1_024
-
-    static func load(_ url: URL) throws -> ImportedBook {
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let ext = url.pathExtension.lowercased()
-        guard let format = BookFormat(rawValue: ext == "markdown" ? "md" : ext) else {
-            throw ImportError.unsupported
-        }
-        if let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > fileLimit {
-            throw ImportError.tooLarge
-        }
-        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
-        guard data.count <= fileLimit else { throw ImportError.tooLarge }
-        var title = url.deletingPathExtension().lastPathComponent
-        var author = ""
-        let document: BookDocument
-        switch format {
-        case .epub:
-            let publication = try EPUB.read(data)
-            document = publication.document
-            if !publication.title.isEmpty { title = publication.title }
-            author = publication.author
-        case .txt, .md:
-            document = try TextImport.read(TextImport.decode(data), markdown: format == .md)
-        }
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        let book = Book(id: digest, title: title, author: author, format: format,
-                        length: (document.text as NSString).length)
-        return ImportedBook(book: book, document: document)
-    }
-}
 
 enum TextImport {
-    private static let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}\u{200B}"))
+    static let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}\u{200B}"))
+    private static let numerals = "零〇一二两兩三四五六七八九十百千万萬壹贰貳叁參肆伍陆陸柒捌玖拾佰仟0-9０-９"
     private static let chapterPattern = try! NSRegularExpression(
-        pattern: #"^(第[ \t　]*[零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟0-9０-９]+[ \t　]*[章节卷回部篇话集幕]|卷[ \t　]*[零〇一二两三四五六七八九十百千万0-9０-９]+|chapter[ \t]+[0-9ivxlcdm]+\b)[ \t　:：.、·—_-]*(.*)$"#,
+        pattern: "^(第[ \\t　]*[\(numerals)]+[ \\t　]*[章节節卷回部篇话話集幕]|[卷部篇][ \\t　]*[\(numerals)]+|[上中下][卷部篇]|(?:chapter|volume)[ \\t]+[0-9ivxlcdm]+\\b)(.*)$",
         options: .caseInsensitive
     )
+    private static let bareNumberPattern = try! NSRegularExpression(
+        pattern: #"^([0-9０-９]{1,5})[.．、][ \t　]*(\S.*)$"#
+    )
     private static let specialPattern = try! NSRegularExpression(
-        pattern: #"^(楔子|序章|序言|序幕|引子|前言|终章|尾声|后记|番外(?:篇|章)?)(?:[ \t　:：.、·—_（(【\[-]*)(.{0,40})$"#
+        pattern: "^(终章|終章|楔子|序章|序言|序幕|引子|前言|尾声|尾聲|后记|後記|结语|結語|附录|附錄|番外(?:篇|章|[ \\t　]*[\(numerals)]+)?)(.*)$"
     )
     private static let markdownHeading = try! NSRegularExpression(pattern: #"^#{1,6}[ \t]+(.+?)[ \t#]*$"#)
     private static let separator = try! NSRegularExpression(pattern: #"^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$"#)
@@ -54,73 +22,121 @@ enum TextImport {
     private static let wrap = CharacterSet(charactersIn: "【】[]［］《》〈〉")
     private static let softLimit = 24_000
 
-    static func decode(_ data: Data) throws -> String {
-        if data.starts(with: [0xFF, 0xFE]), let value = String(data: data, encoding: .utf16LittleEndian) { return value }
-        if data.starts(with: [0xFE, 0xFF]), let value = String(data: data, encoding: .utf16BigEndian) { return value }
-        let prefix = Array(data.prefix(256))
-        if prefix.count >= 8 {
-            let oddZeroes = prefix.indices.filter { $0 % 2 == 1 && prefix[$0] == 0 }.count
-            let evenZeroes = prefix.indices.filter { $0 % 2 == 0 && prefix[$0] == 0 }.count
-            if oddZeroes > prefix.count / 5 && evenZeroes == 0,
-               let value = String(data: data, encoding: .utf16LittleEndian) { return value }
-            if evenZeroes > prefix.count / 5 && oddZeroes == 0,
-               let value = String(data: data, encoding: .utf16BigEndian) { return value }
-        }
-        if let value = String(data: data, encoding: .utf8), !value.contains("\0") { return value }
-        let supported = [CFStringEncodings.GB_18030_2000, .big5]
-        let candidates = supported.compactMap { encoding in
-            String(data: data, encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(encoding.rawValue))))
-        }.filter { !$0.contains("\0") && !$0.contains("\u{FFFD}") }
-        func score(_ value: String) -> Int {
-            let common: Set<Character> = Set("的一是了我不人在有他这中大来上个到说着也为就和你们得是她下之而天什对还以里地从第章节进开书的這個說著們為來時國讀書進開東")
-            return value.prefix(4096).reduce(0) { $0 + (common.contains($1) ? 1 : 0) }
-        }
-        if let value = candidates.max(by: { score($0) < score($1) }) { return value }
-        throw ImportError.encoding
+    static func read(_ input: String, markdown: Bool) throws -> BookDocument {
+        try prepare(input, markdown: markdown).document
     }
 
-    static func read(_ input: String, markdown: Bool) throws -> BookDocument {
+    static func prepare(_ input: String, markdown: Bool, rule: ChapterRule = .automatic,
+                        pattern: String = "", filterAds: Bool = false) throws -> TextImportPreview {
         var text = input.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .trimmingCharacters(in: trim)
         if markdown { text = cleanMarkdown(text) }
+        let removed = filterAds && !markdown ? try removeAdvertisementLines(from: &text) : 0
+        let scan = try scanChapters(in: text, markdown: markdown, rule: rule, pattern: pattern)
+        return TextImportPreview(document: BookDocument(text: text, chapters: scan.chapters),
+                                 scan: scan, removedAds: removed)
+    }
+
+    // Rebuilding a directory always scans the existing canonical text as-is.
+    static func scanChapters(in text: String, markdown: Bool = false, rule: ChapterRule = .automatic,
+                             pattern: String = "") throws -> ChapterScan {
         let source = text as NSString
         guard source.length > 0 else { throw ImportError.empty }
-        var candidates: [Chapter] = []
+        let matcher = rule == .custom ? try CustomChapterRule(pattern) : nil
+        var candidates: [ChapterCandidate] = []
+        if rule != .none {
+            var cursor = 0
+            while cursor < source.length {
+                try Task.checkCancellation()
+                var end = 0
+                var contentsEnd = 0
+                source.getLineStart(nil, end: &end, contentsEnd: &contentsEnd,
+                                    for: NSRange(location: cursor, length: 0))
+                if contentsEnd > cursor, contentsEnd - cursor <= 160 {
+                    let line = source.substring(with: NSRange(location: cursor, length: contentsEnd - cursor))
+                    let head: (String, String)?
+                    if let matcher { head = try matcher.heading(line) }
+                    else { head = heading(line, markdown: markdown, numberedOnly: rule == .numbered) }
+                    if let head {
+                        guard candidates.count < 50_000 else { throw ImportError.tooManyChapters }
+                        let chapter = Chapter(start: cursor, bodyStart: end, number: head.0,
+                                              title: head.1, opensPage: true)
+                        candidates.append(ChapterCandidate(chapter: chapter, isVolume: isVolume(head.0)))
+                    }
+                }
+                cursor = end
+            }
+        }
+        var headings: [Chapter] = []
+        var report = ChapterReport()
+        for (index, item) in candidates.enumerated() {
+            try Task.checkCancellation()
+            let next = index + 1 < candidates.count ? candidates[index + 1].chapter.start : source.length
+            var chapter = item.chapter
+            while chapter.bodyStart < next && isSpace(source.character(at: chapter.bodyStart)) {
+                chapter.bodyStart += 1
+            }
+            if chapter.bodyStart < next || (item.isVolume && index + 1 < candidates.count) {
+                headings.append(chapter)
+            } else {
+                report.emptyHeadings += 1
+            }
+        }
+        report.inspect(headings)
+        if let first = headings.first, first.start > 0 {
+            headings.insert(Chapter(start: 0, bodyStart: 0, number: "", title: "引言", opensPage: false), at: 0)
+        }
+        if headings.isEmpty {
+            headings = [Chapter(start: 0, bodyStart: 0, number: "", title: "正文", opensPage: false)]
+        }
+        return ChapterScan(chapters: addContinuations(headings, in: source), report: report)
+    }
+
+    private struct ChapterCandidate {
+        let chapter: Chapter
+        let isVolume: Bool
+    }
+
+    static func isVolume(_ number: String) -> Bool {
+        guard let first = number.first, let last = number.last else { return false }
+        return ("第上中下".contains(first) && "卷部篇".contains(last)) ||
+            "卷部篇".contains(first) || number.lowercased().hasPrefix("volume")
+    }
+
+    private static let adLine = try! NSRegularExpression(
+        pattern: #"^(?:本(?:书|文)(?:由|来自)[^。！？]{0,48}(?:小说网|文学网|电子书站|[\w-]+\.(?:com|net|org|cn))[^。！？]{0,16}(?:整理|制作|提供|下载)(?:[。！!]|[ \t]*[（(](?:https?://|www\.)[^ ）)]+[）)])?|(?:更多(?:精彩)?(?:小说|好书)|最新章节|手机阅读)(?:请)?(?:访问|关注|搜索)[：: \t]*(?:https?://|www\.)[\w./?%&=~#:+-]+[。！!]?)$"#,
+        options: .caseInsensitive
+    )
+
+    private static func removeAdvertisementLines(from text: inout String) throws -> Int {
+        var count = 0
+        var result = ""
+        var keepFrom = 0
+        let source = text as NSString
         var cursor = 0
         while cursor < source.length {
+            try Task.checkCancellation()
             var end = 0
             var contentsEnd = 0
             source.getLineStart(nil, end: &end, contentsEnd: &contentsEnd,
                                 for: NSRange(location: cursor, length: 0))
-            if contentsEnd - cursor <= 100 {
+            if contentsEnd - cursor <= 128 {
                 let line = source.substring(with: NSRange(location: cursor, length: contentsEnd - cursor))
-                if let head = heading(line, markdown: markdown) {
-                    candidates.append(Chapter(start: cursor, bodyStart: end, number: head.0,
-                                              title: head.1, opensPage: true))
+                    .trimmingCharacters(in: trim)
+                if match(adLine, line) != nil {
+                    count += 1
+                    result += source.substring(with: NSRange(location: keepFrom, length: cursor - keepFrom))
+                    keepFrom = end
                 }
             }
             cursor = end
         }
-        // A compact run of consecutive headers usually comes from an exported table of contents.
-        var headings: [Chapter] = []
-        for (index, item) in candidates.enumerated() {
-            let next = index + 1 < candidates.count ? candidates[index + 1].start : source.length
-            let body = source.substring(with: NSRange(location: item.bodyStart, length: next - item.bodyStart))
-            if !body.trimmingCharacters(in: trim).isEmpty ||
-                (item.number.hasSuffix("卷") || item.number.hasPrefix("卷")) {
-                var kept = item
-                while kept.bodyStart < next && isSpace(source.character(at: kept.bodyStart)) {
-                    kept.bodyStart += 1
-                }
-                headings.append(kept)
-            }
+        if count > 0 {
+            result += source.substring(from: keepFrom)
+            text = result.trimmingCharacters(in: trim)
         }
-        if let first = headings.first, first.start > 0 {
-            headings.insert(Chapter(start: 0, bodyStart: 0, number: "", title: "引言", opensPage: false), at: 0)
-        }
-        if headings.isEmpty { headings = [Chapter(start: 0, bodyStart: 0, number: "", title: "正文", opensPage: false)] }
-        return BookDocument(text: text, chapters: addContinuations(headings, in: source))
+        return count
     }
 
     static func addContinuations(_ chapters: [Chapter], in source: NSString) -> [Chapter] {
@@ -134,7 +150,11 @@ enum TextImport {
                 let window = NSRange(location: boundary - 500, length: 1_000)
                 let line = source.range(of: "\n", options: [.backwards], range: window)
                 if line.location != NSNotFound { boundary = line.location + 1 }
-                else { boundary = source.rangeOfComposedCharacterSequence(at: boundary).location }
+                else {
+                    let cluster = source.rangeOfComposedCharacterSequence(at: boundary)
+                    boundary = cluster.location > start ? cluster.location : NSMaxRange(cluster)
+                }
+                guard boundary < end else { break }
                 result.append(Chapter(start: boundary, bodyStart: boundary, number: "",
                                       title: chapter.displayTitle + "（续）", opensPage: false))
                 start = boundary
@@ -143,7 +163,8 @@ enum TextImport {
         return result
     }
 
-    static func heading(_ input: String, markdown: Bool = false) -> (String, String)? {
+    static func heading(_ input: String, markdown: Bool = false,
+                        numberedOnly: Bool = false) -> (String, String)? {
         var line = input.trimmingCharacters(in: trim)
         guard !line.isEmpty else { return nil }
         var isMarkdown = false
@@ -151,27 +172,55 @@ enum TextImport {
             line = (line as NSString).substring(with: match.range(at: 1))
             isMarkdown = true
         }
-        line = line.trimmingCharacters(in: wrap).trimmingCharacters(in: trim)
+        let brackets = trim.union(wrap)
+        line = line.trimmingCharacters(in: brackets)
+        let separators = brackets.union(CharacterSet(charactersIn: ":：.．、·—_-（(）)"))
         if let match = match(chapterPattern, line) {
             let source = line as NSString
             let number = source.substring(with: match.range(at: 1))
-            let title = source.substring(with: match.range(at: 2)).trimmingCharacters(in: trim.union(wrap))
-            if isMarkdown || (title.count <= 50 && !title.contains("\t") &&
-                !title.hasSuffix("。") && (title.rangeOfCharacter(from: bodyPunctuation) == nil ||
-                                           (title.count <= 28 && number.count + title.count <= 34))) {
+            let suffix = source.substring(with: match.range(at: 2))
+            let title = suffix.trimmingCharacters(in: separators)
+            if isMarkdown || (plausible(title) && (!numberedOnly || separated(suffix, by: separators))
+                && !isReference(suffix, separators: separators)) {
                 return (number, title)
             }
         }
-        if let match = match(specialPattern, line) {
+        if !numberedOnly, let match = match(specialPattern, line) {
             let source = line as NSString
             let number = source.substring(with: match.range(at: 1))
-            let title = source.substring(with: match.range(at: 2)).trimmingCharacters(in: trim.union(wrap))
-            if title.rangeOfCharacter(from: bodyPunctuation) == nil,
-               title.isEmpty || line.dropFirst(number.count).first?.isLetter != true || number.hasPrefix("番外") {
+            let suffix = source.substring(with: match.range(at: 2))
+            let title = suffix.trimmingCharacters(in: separators)
+            if plausible(title), separated(suffix, by: separators) ||
+                (number.hasPrefix("番外") && !isReference(suffix, separators: separators)) {
                 return (number, title)
             }
         }
+        if !numberedOnly, let match = match(bareNumberPattern, line) {
+            let source = line as NSString
+            let number = source.substring(with: match.range(at: 1))
+            let title = source.substring(with: match.range(at: 2)).trimmingCharacters(in: brackets)
+            if plausible(title), title.first?.isNumber != true { return (number, title) }
+        }
         return isMarkdown ? ("", line) : nil
+    }
+
+    private static func separated(_ suffix: String, by separators: CharacterSet) -> Bool {
+        suffix.unicodeScalars.first.map(separators.contains) ?? true
+    }
+
+    private static func isReference(_ suffix: String, separators: CharacterSet) -> Bool {
+        guard !separated(suffix, by: separators) else { return false }
+        return ["的", "中提到", "中写", "中寫", "里说", "裡說", "是", "讲了", "講了", "写到", "寫到",
+                "，", ",", "。", "！", "？", "；"].contains {
+            suffix.hasPrefix($0)
+        }
+    }
+
+    private static func plausible(_ title: String) -> Bool {
+        let sentenceLike = title.hasSuffix("。") || title.contains("。") ||
+            title.rangeOfCharacter(from: bodyPunctuation) != nil
+        return title.count <= 50 && !title.contains("\t") && !title.contains("。") &&
+            (!sentenceLike || (title.count <= 26 && title.dropLast().rangeOfCharacter(from: bodyPunctuation) == nil))
     }
 
     private static func match(_ regex: NSRegularExpression, _ value: String) -> NSTextCheckingResult? {

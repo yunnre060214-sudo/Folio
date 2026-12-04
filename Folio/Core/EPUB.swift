@@ -1,10 +1,13 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 enum EPUB {
     struct Publication {
         let title: String
         let author: String
         let document: BookDocument
+        let cover: Data?
     }
 
     struct Item {
@@ -46,12 +49,14 @@ enum EPUB {
         var textLength = 0
         var chapters: [Chapter] = []
         var expandedBytes = 0
+        guard package.spine.count <= 10_000 else { throw ImportError.tooLarge }
         for id in package.spine {
+            try Task.checkCancellation()
             guard let item = package.items[id], let file = resolve(item.href, relativeTo: root),
                   item.mediaType.contains("html") else { continue }
-            let raw = try zip.data(file.0)
+            let remaining = 120 * 1_024 * 1_024 - expandedBytes
+            let raw = try zip.data(file.0, limit: min(12 * 1_024 * 1_024, remaining))
             expandedBytes += raw.count
-            guard expandedBytes <= 120 * 1_024 * 1_024 else { throw ImportError.tooLarge }
             let xhtml = ContentXML()
             try parse(raw, with: xhtml)
             let body = xhtml.text as NSString
@@ -101,7 +106,27 @@ enum EPUB {
         }
         guard !chapters.isEmpty else { throw ImportError.empty }
         return Publication(title: package.title, author: package.author,
-                           document: BookDocument(text: text, chapters: TextImport.addContinuations(chapters, in: text as NSString)))
+                           document: BookDocument(text: text, chapters: TextImport.addContinuations(chapters, in: text as NSString)),
+                           cover: thumbnail(in: zip, package: package, root: root))
+    }
+
+    private static func thumbnail(in zip: ZIP, package: PackageXML, root: String) -> Data? {
+        let modern = package.items.values.first { $0.properties.split(separator: " ").contains("cover-image") }
+        let legacy = package.coverID.flatMap { package.items[$0] }
+        guard let cover = modern ?? legacy, cover.mediaType.hasPrefix("image/"),
+              let path = resolve(cover.href, relativeTo: root)?.0,
+              let bytes = try? zip.data(path, limit: 8 * 1_024 * 1_024),
+              let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 480
+              ] as CFDictionary),
+              let result = CFDataCreateMutable(nil, 0),
+              let destination = CGImageDestinationCreateWithData(result, UTType.jpeg.identifier as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? result as Data : nil
     }
 
     static func resolve(_ raw: String, relativeTo base: String) -> (String, String)? {
@@ -134,6 +159,13 @@ enum EPUB {
     ]
 
     private static func parse(_ input: Data, with delegate: XMLParserDelegate) throws {
+        // EPUB files can declare a doctype, but their content doesn't need custom entities.
+        let entityDeclaration = "<!ENTITY"
+        for encoding: String.Encoding in [.utf8, .utf16LittleEndian, .utf16BigEndian] {
+            if let marker = entityDeclaration.data(using: encoding), input.range(of: marker) != nil {
+                throw ImportError.epub
+            }
+        }
         var data = input
         if let value = String(data: input, encoding: .utf8), value.contains("&") {
             let source = value as NSString
@@ -177,6 +209,7 @@ private final class PackageXML: NSObject, XMLParserDelegate {
     var title = ""
     var author = ""
     var fixedLayout = false
+    var coverID: String?
     private var capture = ""
     private var buffer = ""
 
@@ -196,6 +229,8 @@ private final class PackageXML: NSObject, XMLParserDelegate {
         case "meta" where attrs["property"] == "rendition:layout":
             capture = "meta"
             buffer = ""
+        case "meta" where attrs["name"]?.lowercased() == "cover":
+            coverID = attrs["content"]
         default: break
         }
     }
@@ -273,7 +308,7 @@ private final class ContentXML: NSObject, XMLParserDelegate {
     private var inBody = false
     private var inPre = false
     private var pendingSpace = false
-    private static let block: Set<String> = ["p", "div", "section", "article", "blockquote", "li", "tr", "pre", "header", "footer"]
+    private static let block: Set<String> = ["p", "div", "section", "article", "blockquote", "li", "tr", "pre", "header", "footer", "figure", "figcaption"]
     private static let heading: Set<String> = ["h1", "h2", "h3", "h4", "h5", "h6"]
     private static let ignore: Set<String> = ["style", "script", "noscript", "rt", "rp", "svg", "iframe"]
 

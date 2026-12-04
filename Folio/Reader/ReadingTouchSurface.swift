@@ -1,0 +1,246 @@
+import SwiftUI
+import UIKit.UIGestureRecognizerSubclass
+
+struct ReadingTouch {
+    enum Phase { case began, moved, ended, cancelled }
+
+    struct Sample {
+        let horizontalTranslation: CGFloat
+        let time: TimeInterval
+    }
+
+    let phase: Phase
+    let location: CGPoint
+    let translation: CGSize
+    let time: TimeInterval
+    let history: [Sample]
+}
+
+struct ReadingSurfacePage<Content: View> {
+    struct Revision: Equatable {
+        let layout: UUID
+        let pageIndex: Int
+        let showsCaption: Bool
+        let paper: ReadingSettings.Paper
+        let marks: [ReadingMark]
+        let searchMatch: NSRange?
+    }
+
+    let id: Int
+    let slot: Int
+    let offset: CGFloat
+    let revision: Revision
+    let interactive: Bool
+    let accessible: Bool
+    let content: Content
+}
+
+struct ReadingTouchSurface<Content: View>: UIViewControllerRepresentable {
+    let motion: HorizontalPageMotion
+    let pinned: Bool
+    let pages: [ReadingSurfacePage<Content>]
+    let onTouch: (ReadingTouch) -> Void
+
+    func makeUIViewController(context: Context) -> SurfaceController {
+        SurfaceController(motion: motion, onTouch: onTouch)
+    }
+
+    func updateUIViewController(_ controller: SurfaceController, context: Context) {
+        controller.touchObserver.onTouch = onTouch
+        let style: UIUserInterfaceStyle = context.environment.colorScheme == .dark ? .dark : .light
+        if controller.overrideUserInterfaceStyle != style { controller.overrideUserInterfaceStyle = style }
+        controller.update(pages: pages, pinned: pinned)
+    }
+
+    final class SurfaceController: UIViewController {
+        let touchObserver: TouchObserver
+        private let motion: HorizontalPageMotion
+        private let track = UIView()
+        private struct MountedPage {
+            let host: UIHostingController<Content>
+            var revision: ReadingSurfacePage<Content>.Revision
+            var offset: CGFloat
+        }
+
+        private var pinned = false
+        private var hosts: [Int: MountedPage] = [:]
+        private struct PageSubmission: Equatable {
+            let layout: UUID
+            let index: Int
+        }
+        private var readablePage: PageSubmission?
+        private var submitted: PageSubmission?
+
+        init(motion: HorizontalPageMotion, onTouch: @escaping (ReadingTouch) -> Void) {
+            self.motion = motion
+            touchObserver = TouchObserver(onTouch: onTouch)
+            super.init(nibName: nil, bundle: nil)
+            motion.positionChanged = { [weak self] position in self?.translateTrack(to: position) }
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("Use init(motion:onTouch:)") }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            view.clipsToBounds = true
+            view.addSubview(track)
+            view.addGestureRecognizer(touchObserver)
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            track.bounds = CGRect(origin: track.bounds.origin, size: view.bounds.size)
+            track.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+            layoutPages()
+            submitReadablePage()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            submitReadablePage()
+        }
+
+        func update(pages: [ReadingSurfacePage<Content>], pinned: Bool) {
+            loadViewIfNeeded()
+            self.pinned = pinned
+            let active = Set(pages.map(\.id))
+            var changed: Set<Int> = []
+            UIView.performWithoutAnimation {
+                for id in hosts.keys.filter({ !active.contains($0) }) {
+                    guard let host = hosts.removeValue(forKey: id)?.host else { continue }
+                    host.willMove(toParent: nil)
+                    host.view.removeFromSuperview()
+                    host.removeFromParent()
+                }
+                for page in pages {
+                    var mounted: MountedPage
+                    if var existing = hosts[page.id] {
+                        if existing.revision != page.revision {
+                            existing.host.rootView = page.content
+                            existing.host.view.setNeedsLayout()
+                            existing.revision = page.revision
+                            changed.insert(page.id)
+                        }
+                        existing.offset = page.offset
+                        mounted = existing
+                    } else {
+                        let host = UIHostingController(rootView: page.content)
+                        host.safeAreaRegions = []
+                        addChild(host)
+                        host.view.backgroundColor = .clear
+                        host.view.clipsToBounds = true
+                        track.addSubview(host.view)
+                        host.didMove(toParent: self)
+                        mounted = MountedPage(host: host, revision: page.revision, offset: page.offset)
+                        changed.insert(page.id)
+                    }
+                    mounted.host.view.accessibilityElementsHidden = !page.accessible
+                    mounted.host.view.isUserInteractionEnabled = page.interactive
+                    hosts[page.id] = mounted
+                }
+                layoutPages(updating: changed)
+                translateTrack(to: motion.position)
+            }
+            motion.didMount(pinned ? [] : Set(pages.map(\.slot)))
+            readablePage = pages.first(where: \.accessible).map {
+                PageSubmission(layout: $0.revision.layout, index: $0.revision.pageIndex)
+            }
+            submitReadablePage()
+        }
+
+        private func submitReadablePage() {
+            guard view.window != nil, !view.bounds.isEmpty, let readablePage, readablePage != submitted else { return }
+            submitted = readablePage
+            ReadingTrace.signposter.emitEvent("Readable Page Submitted", "page \(readablePage.index + 1)")
+        }
+
+        private func layoutPages(updating changed: Set<Int> = []) {
+            for (id, page) in hosts {
+                let frame = CGRect(x: page.offset, y: 0, width: view.bounds.width, height: view.bounds.height)
+                if page.host.view.frame != frame {
+                    page.host.view.frame = frame
+                    page.host.view.layoutIfNeeded()
+                } else if changed.contains(id) {
+                    page.host.view.layoutIfNeeded()
+                }
+            }
+        }
+
+        private func translateTrack(to position: CGFloat) {
+            // Scroll the viewport over fixed page frames, including for UIKit hit testing.
+            let x = pinned ? 0 : position
+            guard track.layer.bounds.origin.x != x else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            track.layer.bounds.origin.x = x
+            CATransaction.commit()
+            ReadingTrace.signposter.emitEvent("Page Track Moved", "x \(Double(x))")
+        }
+    }
+
+    final class TouchObserver: UIGestureRecognizer {
+        var onTouch: (ReadingTouch) -> Void
+        private var tracked: UITouch?
+        private var start = CGPoint.zero
+
+        init(onTouch: @escaping (ReadingTouch) -> Void) {
+            self.onTouch = onTouch
+            super.init(target: nil, action: nil)
+            cancelsTouchesInView = false
+            delaysTouchesBegan = false
+            delaysTouchesEnded = false
+        }
+
+        // Observe individual touches without competing with UITextView's selection gestures.
+        override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+        override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            super.touchesBegan(touches, with: event)
+            guard tracked == nil, touches.count == 1, let touch = touches.first else {
+                if let tracked { send(.cancelled, for: tracked) }
+                state = .failed
+                return
+            }
+            tracked = touch
+            start = touch.location(in: view)
+            send(.began, for: touch)
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            super.touchesMoved(touches, with: event)
+            if let tracked, touches.contains(tracked) {
+                send(.moved, for: tracked, history: event.coalescedTouches(for: tracked) ?? [])
+            }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            super.touchesEnded(touches, with: event)
+            if let tracked, touches.contains(tracked) { send(.ended, for: tracked) }
+            state = .failed
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+            super.touchesCancelled(touches, with: event)
+            if let tracked, touches.contains(tracked) { send(.cancelled, for: tracked) }
+            state = .failed
+        }
+
+        override func reset() {
+            tracked = nil
+            super.reset()
+        }
+
+        private func send(_ phase: ReadingTouch.Phase, for touch: UITouch, history: [UITouch] = []) {
+            let location = touch.location(in: view)
+            onTouch(ReadingTouch(phase: phase, location: location,
+                                 translation: CGSize(width: location.x - start.x, height: location.y - start.y),
+                                 time: touch.timestamp,
+                                 history: history.map {
+                                     ReadingTouch.Sample(horizontalTranslation: $0.location(in: view).x - start.x, time: $0.timestamp)
+                                 }))
+        }
+    }
+}

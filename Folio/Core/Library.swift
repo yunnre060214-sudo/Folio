@@ -3,11 +3,12 @@ import SwiftUI
 import UIKit
 
 struct ReadingSettings: Codable, Hashable, Sendable {
-    enum Typeface: String, CaseIterable {
-        case song = "宋体"
-        case system = "黑体"
-        case mono = "等宽"
-    }
+    static let systemFontName = ".system"
+    static let systemFontLabel = "系统默认"
+    static let trackingRange = -1.0...5.0
+    static let trackingStep = 0.25
+    static let paragraphSpacingRange = 0.0...32.0
+    static let paragraphSpacingStep = 0.5
 
     enum Indent: String, Codable, CaseIterable {
         case two = "两字缩进"
@@ -21,6 +22,10 @@ struct ReadingSettings: Codable, Hashable, Sendable {
             case .none: return 0
             }
         }
+    }
+
+    enum BodyWeight: String, Codable, CaseIterable {
+        case standard = "默认", regular = "常规", bold = "粗体"
     }
 
     enum Paper: String, Codable, CaseIterable {
@@ -38,121 +43,396 @@ struct ReadingSettings: Codable, Hashable, Sendable {
         var selection: UIColor {
             UIColor(white: self == .dark ? 0.25 : 0.87, alpha: 1)
         }
+        var searchHighlight: UIColor {
+            self == .dark ? UIColor(red: 0.12, green: 0.28, blue: 0.51, alpha: 1)
+                : UIColor(red: 0.76, green: 0.87, blue: 1, alpha: 1)
+        }
     }
 
-    var fontName = Typeface.song.rawValue
+    var fontName = Self.systemFontName
     var size = 20.0
     var lineSpacing = 13.0
     var paragraphSpacing = 10.0
     var margin = 34.0
     var indent = Indent.two
-    var paper = Paper.white
+    var paper: Paper? // Retained for migrating older appearance settings.
+    var leftMarginOverride: Double?
+    var rightMarginOverride: Double?
+    var topPadding: Double?
+    var bottomPadding: Double?
+    var tracking: Double?
+    var compactBlankLines: Bool?
+    var bodyWeight: BodyWeight?
+    var justifyText: Bool?
+
+    var leftMargin: Double {
+        get { leftMarginOverride ?? margin }
+        set { leftMarginOverride = newValue }
+    }
+
+    var rightMargin: Double {
+        get { rightMarginOverride ?? margin }
+        set { rightMarginOverride = newValue }
+    }
+
+    var usesSystemTypeface: Bool { fontName == Self.systemFontName }
+
+    var letterSpacing: Double {
+        get { tracking ?? 0 }
+        set { tracking = newValue }
+    }
 
     func font(size: CGFloat, heading: Bool = false) -> UIFont {
-        switch Typeface(rawValue: fontName) {
-        case .song:
-            return UIFont(name: "STSongti-SC-Bold", size: size) ?? UIFont.systemFont(ofSize: size, weight: .semibold)
-        case .system:
-            return UIFont.systemFont(ofSize: size, weight: heading ? .semibold : .regular)
-        case .mono:
-            return UIFont.monospacedSystemFont(ofSize: size, weight: heading ? .semibold : .regular)
-        case nil:
-            return UIFont(name: fontName, size: size) ??
-                UIFont(name: "STSongti-SC-Bold", size: size) ?? UIFont.systemFont(ofSize: size, weight: .regular)
-        }
+        let body = bodyWeight ?? .standard
+        let systemWeight: UIFont.Weight = heading ? .semibold : (body == .bold ? .bold : .regular)
+        if !usesSystemTypeface, let custom = UIFont(name: fontName, size: size) { return custom }
+        return UIFont.systemFont(ofSize: size, weight: systemWeight)
     }
 }
 
 struct FontFace: Identifiable, Hashable {
     let name: String
     let label: String
+    let file: URL
     var id: String { name }
 }
 
 @MainActor
 final class Library: ObservableObject {
+    private struct ReadingActivity {
+        var position: Int?
+        var opened: Date?
+
+        func apply(to book: inout Book) {
+            if let position { book.position = position }
+            if let opened { book.opened = opened }
+        }
+    }
+
     @Published private(set) var books: [Book] = []
     @Published private(set) var settings = ReadingSettings()
+    @Published private(set) var appearance = AppearanceSettings()
     @Published private(set) var fonts: [FontFace] = []
     @Published var error: String?
 
     private let root: URL
     private let docs: URL
+    private let originals: URL
     private let fontFolder: URL
+    private var covers: URL { root.appendingPathComponent("Covers", isDirectory: true) }
+    private var appearanceFile: URL { root.appendingPathComponent("appearance.json") }
     private let files = FileManager.default
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private let inventoryQueue = DispatchQueue(label: "folio.library.write", qos: .utility)
+    private var activity: [String: ReadingActivity] = [:]
+    private var activityTimer: Task<Void, Never>?
+    private var inventoryRevision = 0
+    private var inventoryNeedsRetry = false
+    private var canWriteInventory = true
+    private var inventoryFile: URL { root.appendingPathComponent("library.json") }
+    private var recoveryFile: URL { root.appendingPathComponent("library-recovery.json") }
+    private var lastOpened: (id: String, content: ReadingContent, pagination: PaginationCache)?
+    private var documentRevision = 0
 
-    init() {
-        root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    init(root location: URL? = nil) {
+        root = location ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Folio", isDirectory: true)
         docs = root.appendingPathComponent("Books", isDirectory: true)
+        originals = root.appendingPathComponent("Originals", isDirectory: true)
         fontFolder = root.appendingPathComponent("Fonts", isDirectory: true)
+        loadInventory()
+        let preferences = root.appendingPathComponent("reading.json")
+        if let data = try? Data(contentsOf: preferences),
+           let stored = try? decoder.decode(ReadingSettings.self, from: data) { settings = stored }
+        loadAppearance(migrating: settings.paper)
+        settings.paper = nil
+        do {
+            try files.createDirectory(at: fontFolder, withIntermediateDirectories: true)
+            let fontFiles = try files.contentsOfDirectory(at: fontFolder, includingPropertiesForKeys: nil)
+            for url in fontFiles.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                guard let faces = try? fontFaces(in: url),
+                      faces.allSatisfy({ face in !fonts.contains { $0.name == face.name } }),
+                      (try? registerFontFile(url)) != nil else { continue }
+                fonts.append(contentsOf: faces)
+            }
+            reconcileFontSelections()
+        } catch {
+            if self.error == nil { self.error = "无法读取导入的字体。\(error.localizedDescription)" }
+        }
+    }
+
+    private func loadInventory() {
+        let hasInventory = files.fileExists(atPath: inventoryFile.path)
+        if let primary = try? readInventory(inventoryFile) {
+            books = primary
+            if (try? readInventory(recoveryFile)) != primary {
+                try? encoder.encode(primary).write(to: recoveryFile, options: .atomic)
+            }
+            return
+        }
+        if let recovered = try? readInventory(recoveryFile) {
+            books = recovered
+            do {
+                if hasInventory {
+                    let damaged = root.appendingPathComponent("library-damaged-\(UUID().uuidString).json")
+                    try files.copyItem(at: inventoryFile, to: damaged)
+                }
+                try encoder.encode(recovered).write(to: inventoryFile, options: .atomic)
+                error = "书架索引已从本地检查点恢复。"
+            } catch {
+                canWriteInventory = false
+                self.error = "已读取书架检查点。无法写回索引，本次仍可阅读，阅读记录和书架改动暂时无法保存。\(error.localizedDescription)"
+            }
+            return
+        }
+
         do {
             try files.createDirectory(at: docs, withIntermediateDirectories: true)
-            try files.createDirectory(at: fontFolder, withIntermediateDirectories: true)
-            let inventory = root.appendingPathComponent("library.json")
-            let preferences = root.appendingPathComponent("reading.json")
-            if files.fileExists(atPath: inventory.path) {
-                books = try decoder.decode([Book].self, from: Data(contentsOf: inventory))
-            }
-            if let data = try? Data(contentsOf: preferences),
-               let stored = try? decoder.decode(ReadingSettings.self, from: data) { settings = stored }
-            for url in try files.contentsOfDirectory(at: fontFolder, includingPropertiesForKeys: nil) {
-                if let faces = try? register(url) { fonts.append(contentsOf: faces.filter { !fonts.contains($0) }) }
-            }
+            guard !hasInventory, !files.fileExists(atPath: recoveryFile.path),
+                  try files.contentsOfDirectory(atPath: docs.path).isEmpty else { throw LibraryDataError.inventory }
+            try Self.writeInventory([], to: inventoryFile, recovery: recoveryFile)
         } catch {
-            self.error = error.localizedDescription
+            canWriteInventory = false
+            self.error = "无法打开书架索引。已有正文和原文件仍保留在本机。\(error.localizedDescription)"
         }
     }
 
-    func book(_ id: String) -> Book? { books.first { $0.id == id } }
-
-    func document(_ id: String) throws -> BookDocument {
-        try decoder.decode(BookDocument.self, from: Data(contentsOf: documentURL(id), options: .mappedIfSafe))
+    private func readInventory(_ url: URL) throws -> [Book] {
+        let items = try decoder.decode([Book].self, from: Data(contentsOf: url))
+        guard Set(items.map(\.id)).count == items.count, items.allSatisfy({ book in
+            !book.id.isEmpty && book.id == (book.id as NSString).lastPathComponent && book.id != "." && book.id != ".."
+                && book.length >= 0 && book.position >= 0
+        }) else { throw LibraryDataError.inventory }
+        return items
     }
 
-    @discardableResult
-    func add(_ item: ImportedBook) throws -> Book {
-        if let existing = book(item.book.id) { return existing }
-        try save(item.document, for: item.book.id)
-        do { try updateBooks(books + [item.book]) }
+    func book(_ id: String) -> Book? {
+        guard var book = books.first(where: { $0.id == id }) else { return nil }
+        activity[id]?.apply(to: &book)
+        return book
+    }
+
+    func document(_ id: String) async throws -> BookDocument {
+        try await readingContent(id).content.document
+    }
+
+    func readingContent(_ id: String) async throws -> (content: ReadingContent, pagination: PaginationCache) {
+        if let lastOpened, lastOpened.id == id {
+            ReadingTrace.signposter.emitEvent("Document Cache Hit")
+            return (lastOpened.content, lastOpened.pagination)
+        }
+        lastOpened = nil
+        let url = documentURL(id)
+        let revision = documentRevision
+        let read = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let data: Data
+            do {
+                let interval = ReadingTrace.signposter.beginInterval("Read Book Data")
+                defer { ReadingTrace.signposter.endInterval("Read Book Data", interval) }
+                data = try Data(contentsOf: url, options: .mappedIfSafe)
+            }
+            try Task.checkCancellation()
+            let decoding = ReadingTrace.signposter.beginInterval("Decode Book")
+            defer { ReadingTrace.signposter.endInterval("Decode Book", decoding) }
+            let document = try JSONDecoder().decode(BookDocument.self, from: data)
+            let content = ReadingContent(document)
+            try document.validate(in: content.source)
+            try Task.checkCancellation()
+            return content
+        }
+        let content = try await withTaskCancellationHandler {
+            try await read.value
+        } onCancel: {
+            read.cancel()
+        }
+        try Task.checkCancellation()
+        // A replacement or directory edit while decoding must not leave stale content cached.
+        if revision != documentRevision { return try await readingContent(id) }
+        let pagination = PaginationCache()
+        let textBytes = content.document.text.utf8.count + content.source.length * 2
+        if textBytes <= 24 * 1_024 * 1_024 { lastOpened = (id, content, pagination) }
+        return (content, pagination)
+    }
+
+    func discardReadingCache() {
+        documentRevision += 1
+        lastOpened = nil
+    }
+
+    func duplicate(of source: BookImportSource) -> Book? {
+        books.first { $0.format == source.format && ($0.sourceDigest ?? $0.id) == source.digest }
+    }
+
+    enum ImportDecision {
+        case add, keepBoth, replace(String)
+    }
+
+    func storeImport(_ preview: PreparedBook, source: BookImportSource, decision: ImportDecision) async throws -> Book {
+        guard canWriteInventory else { throw LibraryDataError.inventory }
+        let timing = ReadingTrace.signposter.beginInterval("Save Imported Book")
+        defer { ReadingTrace.signposter.endInterval("Save Imported Book", timing) }
+        let document = preview.item.document
+        let existingURL: URL?
+        if case .replace(let id) = decision { existingURL = documentURL(id) }
+        else { existingURL = nil }
+        let encoded = try await prepareImportWork {
+            if let existingURL {
+                let old = try JSONDecoder().decode(BookDocument.self, from: Data(contentsOf: existingURL))
+                guard old.text.utf16.elementsEqual(document.text.utf16) else {
+                    throw ImportError.replacementChangesText
+                }
+            }
+            try Task.checkCancellation()
+            return try JSONEncoder().encode(document)
+        }
+        try Task.checkCancellation()
+
+        var imported = preview.item.book
+        switch decision {
+        case .add:
+            if let existing = duplicate(of: source) { return existing }
+            if book(imported.id) != nil { imported.id = UUID().uuidString }
+        case .keepBoth:
+            imported.id = UUID().uuidString
+        case .replace(let id):
+            guard let existing = book(id) else { throw ImportError.replacementUnavailable }
+            imported = existing
+        }
+        let directory = originals.appendingPathComponent(imported.id, isDirectory: true)
+        let newOriginal = originalURL(for: imported) == nil
+        let destination = documentURL(imported.id)
+        do {
+            try files.createDirectory(at: docs, withIntermediateDirectories: true)
+            if newOriginal {
+                try files.createDirectory(at: directory, withIntermediateDirectories: true)
+                try source.data.write(to: directory.appendingPathComponent(source.filename), options: .atomic)
+            }
+            try encoded.write(to: destination, options: .atomic)
+            if existingURL != nil { invalidateDocument(imported.id) }
+            if existingURL == nil { try updateBooks(books + [imported]) }
+        }
         catch {
-            try? files.removeItem(at: documentURL(item.book.id))
+            if existingURL == nil { try? files.removeItem(at: destination) }
+            if newOriginal { try? files.removeItem(at: directory) }
             throw error
         }
-        return item.book
+        if let cover = preview.cover {
+            try? files.createDirectory(at: covers, withIntermediateDirectories: true)
+            try? cover.write(to: coverURL(for: imported.id), options: .atomic)
+        }
+        return imported
+    }
+
+    func coverURL(for id: String) -> URL {
+        covers.appendingPathComponent(id + ".jpg")
+    }
+
+    func originalURL(for book: Book) -> URL? {
+        let directory = originals.appendingPathComponent(book.id, isDirectory: true)
+        return try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
+            .first { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
     }
 
     func save(_ document: BookDocument, for id: String) throws {
+        guard canWriteInventory else { throw LibraryDataError.inventory }
+        try document.validate(in: document.text as NSString)
+        try files.createDirectory(at: docs, withIntermediateDirectories: true)
         try encoder.encode(document).write(to: documentURL(id), options: .atomic)
+        invalidateDocument(id)
     }
 
-    func change(_ id: String, _ body: (inout Book) -> Void) {
-        guard let index = books.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    func change(_ id: String, _ body: (inout Book) -> Void) -> Bool {
+        guard let index = books.firstIndex(where: { $0.id == id }) else { return false }
         var updated = books
         body(&updated[index])
-        guard updated[index] != books[index] else { return }
-        do { try updateBooks(updated) }
-        catch { self.error = error.localizedDescription }
+        guard updated[index] != books[index] else { return true }
+        do {
+            try updateBooks(updated)
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
     }
 
     func remove(_ item: Book) {
         do {
             try updateBooks(books.filter { $0.id != item.id })
+            invalidateDocument(item.id)
             try? files.removeItem(at: documentURL(item.id))
+            try? files.removeItem(at: originals.appendingPathComponent(item.id, isDirectory: true))
+            try? files.removeItem(at: coverURL(for: item.id))
         } catch { self.error = error.localizedDescription }
+    }
+
+    func recordReading(_ id: String, position: Int? = nil, opened: Date? = nil) {
+        guard canWriteInventory else { return }
+        if let position { activity[id, default: ReadingActivity()].position = position }
+        if let opened { activity[id, default: ReadingActivity()].opened = opened }
+        guard activityTimer == nil, !activity.isEmpty else { return }
+        // An active reading session checkpoints even when turns never stop long enough to debounce.
+        activityTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1)) }
+            catch { return }
+            self?.flushReadingActivity()
+        }
+    }
+
+    func flushReadingActivity(completion: (@MainActor @Sendable () -> Void)? = nil) {
+        activityTimer?.cancel()
+        activityTimer = nil
+        if !activity.isEmpty || inventoryNeedsRetry {
+            let snapshot = booksApplyingActivity(to: books)
+            activity.removeAll()
+            inventoryNeedsRetry = false
+            inventoryRevision += 1
+            let revision = inventoryRevision
+            let url = inventoryFile
+            let recovery = recoveryFile
+            inventoryQueue.async { [weak self] in
+                let failure: String?
+                do {
+                    try Self.writeInventory(snapshot, to: url, recovery: recovery)
+                    failure = nil
+                } catch { failure = error.localizedDescription }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.inventoryRevision == revision, let failure else { return }
+                    self.inventoryNeedsRetry = true
+                    self.error = failure
+                }
+            }
+            if books != snapshot { books = snapshot }
+        }
+        if let completion {
+            inventoryQueue.async { DispatchQueue.main.async { completion() } }
+        }
+    }
+
+    func flushOnBackground() {
+        let app = UIApplication.shared
+        var task = UIBackgroundTaskIdentifier.invalid
+        let finish: @MainActor @Sendable () -> Void = {
+            guard task != .invalid else { return }
+            let ending = task
+            task = .invalid
+            app.endBackgroundTask(ending)
+        }
+        task = app.beginBackgroundTask(withName: "Folio Reading Progress", expirationHandler: finish)
+        flushReadingActivity(completion: finish)
     }
 
     func readingSettings(for bookID: String) -> ReadingSettings {
         var active = book(bookID)?.typography ?? settings
-        active.paper = settings.paper
-        return active
+        active.paper = nil
+        return typographyWithAvailableFont(active)
     }
 
     func setTypography(_ typography: ReadingSettings, for bookID: String) {
-        var updated = typography
-        updated.paper = settings.paper
+        var updated = typographyWithAvailableFont(typography)
+        updated.paper = nil
         if book(bookID)?.typography != nil {
             change(bookID) { $0.typography = updated }
         } else {
@@ -160,16 +440,49 @@ final class Library: ObservableObject {
         }
     }
 
-    func setPaper(_ paper: ReadingSettings.Paper) {
-        var updated = settings
-        updated.paper = paper
-        set(updated)
+    func setInterfaceAppearance(_ value: AppearanceSettings.Interface) {
+        var updated = appearance
+        updated.interface = value
+        setAppearance(updated)
     }
 
-    func set(_ updated: ReadingSettings) {
+    func setReadingAppearance(_ value: AppearanceSettings.Reading) {
+        var updated = appearance
+        updated.reading = value
+        setAppearance(updated)
+    }
+
+    private func loadAppearance(migrating paper: ReadingSettings.Paper?) {
+        do {
+            if files.fileExists(atPath: appearanceFile.path) {
+                appearance = try decoder.decode(AppearanceSettings.self, from: Data(contentsOf: appearanceFile))
+            } else {
+                if let paper { appearance.interface = paper == .dark ? .dark : .light }
+                try encoder.encode(appearance).write(to: appearanceFile, options: .atomic)
+            }
+        } catch {
+            self.error = "无法读取或保存外观设置。\(error.localizedDescription)"
+        }
+    }
+
+    private func setAppearance(_ updated: AppearanceSettings) {
+        guard updated != appearance else { return }
+        do {
+            try encoder.encode(updated).write(to: appearanceFile, options: .atomic)
+            appearance = updated
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func set(_ requested: ReadingSettings) {
+        var updated = typographyWithAvailableFont(requested)
+        updated.paper = nil
         guard updated != settings else { return }
-        settings = updated
-        do { try encoder.encode(updated).write(to: root.appendingPathComponent("reading.json"), options: .atomic) }
+        do {
+            try encoder.encode(updated).write(to: root.appendingPathComponent("reading.json"), options: .atomic)
+            settings = updated
+        }
         catch { self.error = error.localizedDescription }
     }
 
@@ -177,16 +490,23 @@ final class Library: ObservableObject {
         let access = source.startAccessingSecurityScopedResource()
         defer { if access { source.stopAccessingSecurityScopedResource() } }
         let ext = source.pathExtension.lowercased()
-        guard ["ttf", "otf"].contains(ext),
-              (try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 32 * 1_024 * 1_024 else {
+        let values = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard ["ttf", "otf"].contains(ext), values.isRegularFile == true,
+              (values.fileSize ?? Int.max) <= 32 * 1_024 * 1_024 else {
             throw ImportError.invalidFont
         }
         let url = fontFolder.appendingPathComponent(UUID().uuidString + "." + ext)
         try files.copyItem(at: source, to: url)
         do {
-            let faces = try register(url)
-            if faces.allSatisfy({ fonts.contains($0) }) { try? files.removeItem(at: url) }
-            else { fonts.append(contentsOf: faces.filter { !fonts.contains($0) }) }
+            let faces = try fontFaces(in: url)
+            let matching = faces.compactMap { candidate in fonts.first { $0.name == candidate.name } }
+            if matching.count == faces.count, let existing = matching.first {
+                try files.removeItem(at: url)
+                return existing
+            }
+            guard matching.isEmpty else { throw ImportError.conflictingFont }
+            try registerFontFile(url)
+            fonts.append(contentsOf: faces)
             return faces[0]
         } catch {
             try? files.removeItem(at: url)
@@ -194,25 +514,103 @@ final class Library: ObservableObject {
         }
     }
 
-    private func register(_ url: URL) throws -> [FontFace] {
-        guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
-              !descriptors.isEmpty else { throw ImportError.invalidFont }
-        var registrationError: Unmanaged<CFError>?
-        CTFontManagerRegisterFontsForURL(url as CFURL, .process, &registrationError)
-        if let registrationError { _ = registrationError.takeRetainedValue() }
+    func removeFont(_ font: FontFace) throws {
+        guard let installed = fonts.first(where: { $0 == font }) else { return }
+        let url = installed.file
+        let unregistered = CTFontManagerUnregisterFontsForURL(url as CFURL, .process, nil)
+        do {
+            try files.removeItem(at: url)
+        } catch let reason as NSError where reason.domain == NSCocoaErrorDomain && reason.code == NSFileNoSuchFileError {
+            // The file was already removed. Its selections still need to be cleared.
+        } catch {
+            if unregistered { try? registerFontFile(url) }
+            throw error
+        }
+        fonts.removeAll { $0.file == url }
+        reconcileFontSelections()
+    }
+
+    func typographyWithAvailableFont(_ typography: ReadingSettings) -> ReadingSettings {
+        guard !typography.usesSystemTypeface, !fonts.contains(where: { $0.name == typography.fontName }) else {
+            return typography
+        }
+        var updated = typography
+        updated.fontName = ReadingSettings.systemFontName
+        return updated
+    }
+
+    private func reconcileFontSelections() {
+        set(settings)
+        let updated = books.map { book in
+            var book = book
+            book.typography = book.typography.map(typographyWithAvailableFont)
+            return book
+        }
+        guard updated != books else { return }
+        do { try updateBooks(updated) }
+        catch {
+            books = updated
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func fontFaces(in url: URL) throws -> [FontFace] {
+        guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] else {
+            throw ImportError.invalidFont
+        }
         let faces = descriptors.compactMap { descriptor -> FontFace? in
-            guard let name = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String,
-                  let font = UIFont(name: name, size: 20) else { return nil }
-            let label = CTFontDescriptorCopyAttribute(descriptor, kCTFontDisplayNameAttribute) as? String ?? font.familyName
-            return FontFace(name: name, label: label)
+            guard let name = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String else { return nil }
+            let label = CTFontDescriptorCopyAttribute(descriptor, kCTFontDisplayNameAttribute) as? String ?? name
+            return FontFace(name: name, label: label, file: url)
         }
         guard !faces.isEmpty else { throw ImportError.invalidFont }
         return faces
     }
 
+    private func registerFontFile(_ url: URL) throws {
+        var error: Unmanaged<CFError>?
+        let registered = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error)
+        let failure = error?.takeRetainedValue()
+        if registered || failure.map(CFErrorGetCode) == CTFontManagerError.alreadyRegistered.rawValue { return }
+        if failure.map(CFErrorGetCode) == CTFontManagerError.duplicatedName.rawValue { throw ImportError.conflictingFont }
+        throw ImportError.invalidFont
+    }
+
     private func updateBooks(_ updated: [Book]) throws {
-        try encoder.encode(updated).write(to: root.appendingPathComponent("library.json"), options: .atomic)
-        books = updated
+        guard canWriteInventory else { throw LibraryDataError.inventory }
+        let snapshot = booksApplyingActivity(to: updated)
+        let url = inventoryFile
+        let recovery = recoveryFile
+        // Metadata mutations keep their synchronous error handling and serialize with checkpoints.
+        try inventoryQueue.sync { try Self.writeInventory(snapshot, to: url, recovery: recovery) }
+        inventoryRevision += 1
+        inventoryNeedsRetry = false
+        activityTimer?.cancel()
+        activityTimer = nil
+        activity.removeAll()
+        books = snapshot
+    }
+
+    private func booksApplyingActivity(to books: [Book]) -> [Book] {
+        books.map { book in
+            var updated = book
+            activity[book.id]?.apply(to: &updated)
+            return updated
+        }
+    }
+
+    nonisolated private static func writeInventory(_ books: [Book], to url: URL, recovery: URL) throws {
+        let interval = ReadingTrace.signposter.beginInterval("Write Library Index", "\(books.count) books")
+        defer { ReadingTrace.signposter.endInterval("Write Library Index", interval) }
+        let data = try JSONEncoder().encode(books)
+        try data.write(to: url, options: .atomic)
+        // The primary commit is authoritative. An older valid checkpoint survives a failed mirror write.
+        try? data.write(to: recovery, options: .atomic)
+    }
+
+    private func invalidateDocument(_ id: String) {
+        documentRevision += 1
+        if lastOpened?.id == id { lastOpened = nil }
     }
 
     private func documentURL(_ id: String) -> URL {
