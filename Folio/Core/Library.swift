@@ -5,6 +5,13 @@ import UIKit
 struct ReadingSettings: Codable, Hashable, Sendable {
     static let systemFontName = ".system"
     static let systemFontLabel = "系统默认"
+    static let sizeRange = 14.0...34.0
+    static let sizeStep = 0.5
+
+    mutating func stepSize(_ direction: Double) {
+        size = min(Self.sizeRange.upperBound, max(Self.sizeRange.lowerBound, size + direction * Self.sizeStep))
+    }
+
     static let trackingRange = -1.0...5.0
     static let trackingStep = 0.25
     static let paragraphSpacingRange = 0.0...32.0
@@ -430,10 +437,22 @@ final class Library: ObservableObject {
         return typographyWithAvailableFont(active)
     }
 
+    /// Starting an override copies the current preview without changing other books.
+    /// Returning to the global default discards only this book's override (confirmed by the reader).
+    @discardableResult
+    func setBookTypographyScope(_ local: Bool, draft: ReadingSettings, for bookID: String) -> ReadingSettings {
+        guard let item = book(bookID), (item.typography != nil) != local else { return readingSettings(for: bookID) }
+        var value = typographyWithAvailableFont(draft)
+        value.paper = nil
+        change(bookID) { $0.typography = local ? value : nil }
+        return readingSettings(for: bookID)
+    }
+
     func setTypography(_ typography: ReadingSettings, for bookID: String) {
+        guard let item = book(bookID) else { return }
         var updated = typographyWithAvailableFont(typography)
         updated.paper = nil
-        if book(bookID)?.typography != nil {
+        if item.typography != nil {
             change(bookID) { $0.typography = updated }
         } else {
             set(updated)

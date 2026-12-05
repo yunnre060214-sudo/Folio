@@ -2,134 +2,100 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsPanel: View {
+    var fromReader = false
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
-    @State private var importingFont = false
-    @State private var fontError: String?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 22) {
-                    SettingsGroup(title: "外观") {
-                        SettingsChoice(title: "界面颜色", values: AppearanceSettings.Interface.allCases, selection: Binding(
-                            get: { library.appearance.interface },
-                            set: library.setInterfaceAppearance
-                        ), label: \.title)
-                        SettingsRule()
+                    ReadingNavigationControls()
+                    SettingsGroup(title: "外观", detail: "颜色对所有书籍生效，与本书的独立排版无关。") {
                         SettingsChoice(title: "正文颜色", values: AppearanceSettings.Reading.allCases, selection: Binding(
                             get: { library.appearance.reading },
                             set: library.setReadingAppearance
                         ), label: \.title)
+                        SettingsRule()
+                        SettingsChoice(title: "界面颜色", values: AppearanceSettings.Interface.allCases, selection: Binding(
+                            get: { library.appearance.interface },
+                            set: library.setInterfaceAppearance
+                        ), label: \.title)
                     }
-                    ReadingNavigationControls()
-                    SettingsGroup(title: "字体") {
-                        SettingsChoice(title: "字体", values: [ReadingSettings.systemFontName] + library.fonts.map(\.name),
-                                       selection: setting(\.fontName)) { name in
-                            library.fonts.first { $0.name == name }?.label ?? ReadingSettings.systemFontLabel
+                    if !fromReader {
+                        SettingsGroup(title: "排版", detail: "使用独立排版的书不受影响。读书时可在正文底部的「排版」中边调整边预览。") {
+                            NavigationLink {
+                                DefaultTypographyPage(initial: library.settings)
+                            } label: {
+                                SettingsRowLabel(title: "通用排版", value: "\(library.settings.size.formatted()) pt",
+                                                 disclosure: "chevron.right")
+                            }
                         }
-                        SettingsRule()
-                        Button { importingFont = true } label: {
-                            SettingsRowLabel(title: "导入字体文件", detail: "TTF 或 OTF", disclosure: "plus")
-                        }
-                        SettingsRule()
-                        NavigationLink { ImportedFontsPanel() } label: {
-                            SettingsRowLabel(title: "管理已导入字体", disclosure: "chevron.right")
-                        }
-                    }
-                    SettingsGroup(title: "默认排版") {
-                        slider("字号", \.size, 14...34, step: 0.5)
-                        SettingsRule()
-                        slider("行距", \.lineSpacing, 0...22)
-                        SettingsRule()
-                        slider("段距", \.paragraphSpacing, ReadingSettings.paragraphSpacingRange,
-                               step: ReadingSettings.paragraphSpacingStep)
-                        SettingsRule()
-                        slider("字距", \.letterSpacing, ReadingSettings.trackingRange, step: ReadingSettings.trackingStep)
-                        SettingsRule()
-                        Toggle("收起段间单空行", isOn: Binding(
-                            get: { library.settings.compactBlankLines ?? false },
-                            set: { setting(\.compactBlankLines).wrappedValue = $0 }
-                        ))
-                        .toggleStyle(ReadingSwitchStyle())
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .settingsRow()
-                        SettingsRule()
-                        slider("左边距", \.leftMargin, 15...54)
-                        SettingsRule()
-                        slider("右边距", \.rightMargin, 15...54)
-                        SettingsRule()
-                        SettingsChoice(title: "段首", values: ReadingSettings.Indent.allCases,
-                                       selection: setting(\.indent), label: \.rawValue)
-                        SettingsRule()
-                        Button { library.set(ReadingSettings()) } label: {
-                            SettingsRowLabel(title: "恢复默认排版")
-                        }
-                    }
-                    SettingsGroup(title: "关于") {
-                        Link(destination: URL(string: "https://github.com/yunnre060214-sudo/Folio/releases/latest")!) {
-                            SettingsRowLabel(title: "版本与更新",
-                                             value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-                                             disclosure: "arrow.up.right")
+                        SettingsGroup(title: "关于") {
+                            Link(destination: URL(string: "https://github.com/yunnre060214-sudo/Folio/releases/latest")!) {
+                                SettingsRowLabel(title: "版本与更新",
+                                                 value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+                                                 disclosure: "arrow.up.right")
+                            }
                         }
                     }
                 }
                 .padding(.horizontal, FolioDesign.inset)
-                .padding(.top, 12)
-                .padding(.bottom, 26)
+                .padding(.vertical, 16)
             }
             .buttonStyle(.plain)
             .foregroundStyle(FolioColors.ink)
             .background(FolioColors.paper)
-            .folioPanelTitle("阅读设置")
+            .folioPanelTitle(fromReader ? "阅读偏好" : "阅读设置")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
         .folioInterfaceAppearance(library.appearance.interface)
-        .fileImporter(isPresented: $importingFont, allowedContentTypes: [
-            UTType(filenameExtension: "ttf") ?? .font,
-            UTType(filenameExtension: "otf") ?? .font
-        ]) { result in
-            do {
-                let face = try library.importFont(result.get())
-                var update = library.settings
-                update.fontName = face.name
-                library.set(update)
-            } catch {
-                if (error as NSError).code != NSUserCancelledError { fontError = error.localizedDescription }
+    }
+}
+
+private struct DefaultTypographyPage: View {
+    @EnvironmentObject private var library: Library
+    @Environment(\.scenePhase) private var phase
+    @State private var draft: ReadingSettings
+    @State private var importingFont = false
+    @State private var managingFonts = false
+    @State private var fontError: String?
+
+    init(initial: ReadingSettings) { _draft = State(initialValue: initial) }
+
+    var body: some View {
+        ReaderTypographyPanel(draft: $draft, fonts: library.fonts,
+                              importFont: { importingFont = true }, manageFonts: { managingFonts = true },
+                              commit: save)
+            .folioPanelTitle("通用排版")
+            .onDisappear(perform: save)
+            .onChange(of: phase) { _, state in if state != .active { save() } }
+            .onChange(of: library.fonts) { _, _ in draft = library.typographyWithAvailableFont(draft) }
+            .fileImporter(isPresented: $importingFont, allowedContentTypes: [
+                UTType(filenameExtension: "ttf") ?? .font, UTType(filenameExtension: "otf") ?? .font
+            ]) { result in
+                do {
+                    draft.fontName = try library.importFont(result.get()).name
+                    save()
+                } catch {
+                    if (error as NSError).code != NSUserCancelledError { fontError = error.localizedDescription }
+                }
             }
-        }
-        .alert("字体导入失败", isPresented: Binding(get: { fontError != nil }, set: { if !$0 { fontError = nil } })) {
-            Button("好", role: .cancel) { fontError = nil }
-        } message: { Text(fontError ?? "") }
+            .alert("字体导入失败", isPresented: Binding(get: { fontError != nil },
+                                                      set: { if !$0 { fontError = nil } })) {
+                Button("好", role: .cancel) { fontError = nil }
+            } message: { Text(fontError ?? "") }
+            .sheet(isPresented: $managingFonts) {
+                NavigationStack {
+                    ImportedFontsPanel()
+                        .toolbar { ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { managingFonts = false }
+                        } }
+                }
+            }
     }
 
-    private func setting<Value>(_ field: WritableKeyPath<ReadingSettings, Value>) -> Binding<Value> {
-        Binding(get: { library.settings[keyPath: field] }, set: { value in
-            var settings = library.settings
-            settings[keyPath: field] = value
-            library.set(settings)
-        })
-    }
-
-    private func slider(_ title: String, _ field: WritableKeyPath<ReadingSettings, Double>,
-                        _ bounds: ClosedRange<Double>, step: Double = 1) -> some View {
-        let value = library.settings[keyPath: field].formatted(.number.precision(.fractionLength(0...2))) + " pt"
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text(value)
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(FolioColors.ink)
-            }
-            Slider(value: setting(field), in: bounds, step: step)
-                .accessibilityLabel(title)
-                .accessibilityValue(value)
-                .tint(FolioColors.toggle)
-        }
-        .padding(.vertical, 8)
-        .settingsRow()
-    }
+    private func save() { library.set(draft) }
 }
 
 struct DirectoryPanel: View {

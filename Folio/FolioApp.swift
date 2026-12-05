@@ -3,7 +3,16 @@ import UniformTypeIdentifiers
 
 @main
 struct FolioApp: App {
-    @StateObject private var library = Library()
+    @StateObject private var library = FolioApp.makeLibrary()
+
+    @MainActor private static func makeLibrary() -> Library {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-folio-test-reader") {
+            return ReaderTestLibrary.make()
+        }
+        #endif
+        return Library()
+    }
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {

@@ -88,6 +88,7 @@ struct Reader: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("folio.pageTurnStyle") private var turnStyle = PageTurnStyle.defaultStyle
     @AppStorage("folio.pageTapZone") private var tapZone = PageTapZone.edges
@@ -110,7 +111,6 @@ struct Reader: View {
     @State private var chapterName = ""
     @State private var pendingNote: ReadingMark?
     @State private var typographyOpen = false
-    @State private var typographyAdvanced = false
     @State private var typographyDraft = ReadingSettings()
     @State private var typographyPreview: Pagination?
     @State private var importingFont = false
@@ -143,8 +143,8 @@ struct Reader: View {
             let settings = activeSettings
             let paper = library.appearance.reading.paper(for: colorScheme)
             let editingTypography = typographyOpen
-            let screenHeight = proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
-            let panelHeight = typographyAdvanced ? screenHeight * 7 / 20 : min(218, proxy.size.height * 0.31)
+            let panelHeight = min(typeSize.isAccessibilitySize ? 370 : 286,
+                                  proxy.size.height * (typeSize.isAccessibilitySize ? 0.56 : 0.42))
             let geometry = PageGeometry(width: proxy.size.width, height: proxy.size.height,
                                         topInset: proxy.safeAreaInsets.top, bottomInset: proxy.safeAreaInsets.bottom,
                                         settings: settings, footerSpace: 55)
@@ -166,15 +166,12 @@ struct Reader: View {
                 .overlay(alignment: .bottom) {
                     if crossPageSelection != nil {
                         crossPageBar
-                    } else if controls || editingTypography {
-                        VStack(spacing: 0) {
-                            if editingTypography {
-                                typographyPanel(settings)
-                                    .frame(height: panelHeight)
-                                    .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
-                            }
-                            bottomBar
-                        }
+                    } else if editingTypography {
+                        typographyPanel
+                            .frame(height: panelHeight)
+                            .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
+                    } else if controls {
+                        bottomBar
                     } else if positionBeforeJump != nil {
                         returnBar(paper: paper)
                     }
@@ -200,6 +197,7 @@ struct Reader: View {
             if enabled { prepareNearbyPages() }
         }
         .onDisappear {
+            saveTypography()
             finishPendingPage()
             paginationCache.cancelWork()
             library.flushReadingActivity()
@@ -378,6 +376,7 @@ struct Reader: View {
             let progress = book.progress.formatted(.percent.precision(.fractionLength(0)))
             if positionBeforeJump == nil || bookmarkOnPage == nil {
                 Text(progress).accessibilityLabel("全书进度 \(progress)")
+                    .accessibilityIdentifier("reader.progress")
             }
             if let mark = bookmarkOnPage {
                 Button { deleteMark(mark) } label: {
@@ -432,6 +431,8 @@ struct Reader: View {
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
+            Button { open(.settings) } label: { FolioIcon("gearshape") }
+                .accessibilityLabel("阅读偏好")
             Button(action: toggleBookmark) {
                 FolioIcon(bookmarkOnPage == nil ? "bookmark" : "bookmark.fill")
             }
@@ -445,29 +446,18 @@ struct Reader: View {
 
     private var bottomBar: some View {
         HStack(spacing: 0) {
-            Menu {
-                Button { open(.directory) } label: { Label("目录", systemImage: "list.bullet") }
-                Button { open(.marks) } label: { Label("书签与笔记", systemImage: "bookmark") }
-                Button { open(.progress) } label: { Label("阅读进度", systemImage: "percent") }
-            } label: {
-                dockIcon("list.bullet", selected: false)
-            }
-            .accessibilityLabel("导航")
+            dockButton("目录", icon: "list.bullet") { open(.directory) }
             dockButton("搜索", icon: "magnifyingglass") { open(.search) }
-            dockButton("大小", icon: "textformat.size", selected: typographyOpen) {
-                if !typographyOpen {
-                    if landingPage != nil { finishPendingPage() }
-                    withAnimation(typographyAnimation) {
-                        typographyDraft = activeSettings
-                        typographyAdvanced = false
-                        typographyOpen = true
-                        selection = false
-                    }
-                } else {
-                    closeTypography()
+            dockButton("排版", icon: "textformat.size") {
+                if landingPage != nil { finishPendingPage() }
+                withAnimation(typographyAnimation) {
+                    typographyDraft = activeSettings
+                    typographyOpen = true
+                    selection = false
                 }
             }
-            dockButton("设置", icon: "gearshape") { open(.settings) }
+            dockButton("书签", icon: "bookmark") { open(.marks) }
+            dockButton("进度", icon: "percent") { open(.progress) }
         }
         .foregroundStyle(FolioColors.ink)
         .padding(.horizontal, 17)
@@ -476,24 +466,17 @@ struct Reader: View {
         .overlay(alignment: .top) { Rectangle().fill(FolioColors.rule).frame(height: 1) }
     }
 
-    private func dockButton(_ title: String, icon: String, selected: Bool = false,
-                            action: @escaping () -> Void) -> some View {
+    private func dockButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            dockIcon(icon, selected: selected)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func dockIcon(_ icon: String, selected: Bool) -> some View {
-        Image(systemName: icon)
-            .font(FolioDesign.icon)
-            .frame(width: 44, height: 34)
-            .foregroundStyle(selected ? FolioColors.paper : FolioColors.ink)
-            .background(selected ? FolioColors.ink : Color.clear, in: RoundedRectangle(cornerRadius: FolioDesign.controlRadius))
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.system(size: 17, weight: .medium))
+                Text(title).font(.caption2).lineLimit(1)
+            }
             .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
             .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title == "书签" ? "书签与笔记" : title)
     }
 
     private var crossPageBar: some View {
@@ -670,24 +653,18 @@ struct Reader: View {
         prepareNearbyPages()
     }
 
-    private func typographyPanel(_ settings: ReadingSettings) -> some View {
+    private var typographyPanel: some View {
         let bookOnly = library.book(book.id)?.typography != nil
         return ReaderTypographyPanel(
-            settings: settings,
             draft: $typographyDraft,
-            advanced: Binding(get: { typographyAdvanced }, set: { value in
-                withAnimation(typographyAnimation) { typographyAdvanced = value }
-            }),
             bookOnly: Binding(get: { bookOnly }, set: { local in
-                saveTypography()
-                library.change(book.id) { $0.typography = local ? activeSettings : nil }
-                typographyDraft = library.readingSettings(for: book.id)
+                let actual = library.setBookTypographyScope(local, draft: typographyDraft, for: book.id)
+                typographyDraft = actual
             }),
-            readingAppearance: library.appearance.reading,
-            setReadingAppearance: library.setReadingAppearance,
             fonts: library.fonts,
             importFont: { importingFont = true },
             manageFonts: { managingFonts = true },
+            done: closeTypography,
             commit: saveTypography
         )
     }
@@ -746,7 +723,7 @@ struct Reader: View {
             ProgressPanel(document: document, progress: ReadingProgress(source: source), currentOffset: position,
                           jump: jump)
         case .settings:
-            SettingsPanel()
+            SettingsPanel(fromReader: true)
         }
     }
 
