@@ -21,17 +21,6 @@ final class ReaderTypographyUITests: XCTestCase {
         typography.tap()
         let plus = app.buttons["typography.size.plus"]
         XCTAssertTrue(plus.waitForExistence(timeout: 5))
-        let bold = app.switches["系统粗体"]
-        XCTAssertTrue(bold.isHittable)
-        let originalBold = try XCTUnwrap(bold.value as? String)
-        bold.tap()
-        XCTAssertNotEqual(bold.value as? String, originalBold)
-        let switchImage = XCTAttachment(screenshot: app.screenshot())
-        switchImage.name = "Typography switch with text controls"
-        switchImage.lifetime = .keepAlways
-        add(switchImage)
-        bold.tap()
-        XCTAssertEqual(bold.value as? String, originalBold)
         let slider = app.sliders["字号"]
         let original = try XCTUnwrap(slider.value as? String)
         // Compare only visible prose, excluding the status bar and all editing controls.
@@ -56,10 +45,11 @@ final class ReaderTypographyUITests: XCTestCase {
         app.buttons["仅为本书调整"].tap()
         XCTAssertEqual(scope.value as? String, "仅本书")
 
-        app.buttons["段落"].tap()
+        let tabs = app.segmentedControls["typography.sections"]
+        tabs.buttons["段落"].tap()
         XCTAssertTrue(app.sliders["行距"].exists)
         XCTAssertFalse(slider.exists)
-        app.buttons["页边距"].tap()
+        tabs.buttons["页边距"].tap()
         XCTAssertTrue(app.sliders["左边距"].exists)
         let done = app.buttons["typography.done"]
         done.tap()

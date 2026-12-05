@@ -31,10 +31,9 @@ struct ProgressPanel: View {
                         Spacer()
                         Text(percent).font(.title3.monospacedDigit())
                     }
-                    FolioSlider(value: $fraction, bounds: 0...1, label: "全书进度", formatted: {
-                        $0.formatted(.percent.precision(.fractionLength(0...1)))
-                    })
-                    .frame(height: FolioDesign.tapTarget)
+                    Slider(value: $fraction, in: 0...1)
+                        .accessibilityLabel("全书进度")
+                        .accessibilityValue(percent)
                     Button { jump(target) } label: {
                         Text("跳转到此处")
                             .font(.body.weight(.semibold))
@@ -49,7 +48,9 @@ struct ProgressPanel: View {
             }
             .foregroundStyle(FolioColors.ink)
             .background(FolioColors.paper)
-            .folioPanelTitle("阅读进度") { Button("关闭") { dismiss() }.folioHeaderAction() }
+            .folioPanelTitle("阅读进度")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
         }
+        .presentationDetents([.medium, .large])
     }
 }

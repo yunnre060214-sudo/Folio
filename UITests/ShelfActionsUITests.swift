@@ -9,7 +9,7 @@ final class ShelfActionsUITests: XCTestCase {
         app.launchArguments = ["-folio-test-reader", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
 
-        XCTAssertTrue(app.staticTexts["shelf.brand"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.images["shelf.brand"].waitForExistence(timeout: 10))
         let book = app.buttons["排版测试用书"]
         XCTAssertTrue(book.waitForExistence(timeout: 10))
         book.press(forDuration: 0.65)

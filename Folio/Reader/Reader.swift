@@ -84,14 +84,8 @@ struct Reader: View {
         let documentRevision: Int
     }
 
-    private struct VisibleReadingPage: Equatable {
-        let layoutID: UUID
-        let range: Range<Int>
-    }
-
-    private enum ChapterEdit: Identifiable {
+    private enum ChapterEdit {
         case split(Int), rename(Int), merge(Int)
-        var id: String { title }
         var title: String {
             switch self {
             case .split: return "在此分章"
@@ -119,14 +113,12 @@ struct Reader: View {
     @State private var chapterIndex = 0
     @State private var pageIndex = 0
     @State private var controls = false
-    @State private var activeSelection: PageText.Selection?
-    private var selection: Bool { activeSelection != nil }
+    @State private var selection = false
     @State private var crossPageSelection: CrossPageSelection?
     @State private var bookmarkPull: CGFloat = 0
     @State private var panel: Panel?
     @State private var markDraft: MarkDraft?
     @State private var chapterEdit: ChapterEdit?
-    @State private var pendingChapterEdit: ChapterEdit?
     @State private var chapterName = ""
     @State private var pendingNote: ReadingMark?
     @State private var typographyOpen = false
@@ -168,11 +160,10 @@ struct Reader: View {
             )
             let geometry = PageGeometry(width: proxy.size.width, height: proxy.size.height,
                                         topInset: proxy.safeAreaInsets.top, bottomInset: proxy.safeAreaInsets.bottom,
-                                        settings: settings, footerSpace: 55, displayFonts: .current)
+                                        settings: settings, footerSpace: 55)
             let layout = LayoutRequest(geometry: geometry, editing: editingTypography, navigation: navigation,
                                        documentRevision: documentRevision, active: scenePhase == .active)
             let preload = preloadRequest(geometry: geometry, editing: editingTypography)
-            let visiblePage = visibleReadingPage(for: geometry)
 
             readingViewport(geometry: geometry, paper: paper, editing: editingTypography)
                 .frame(height: geometry.height)
@@ -192,8 +183,6 @@ struct Reader: View {
                         typographyPanel
                             .frame(height: panelHeight)
                             .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
-                    } else if let activeSelection, let page = currentPage {
-                        selectionBar(activeSelection, page: page)
                     } else if controls {
                         bottomBar
                     } else if positionBeforeJump != nil {
@@ -202,13 +191,6 @@ struct Reader: View {
                 }
                 .background(Color(uiColor: paper.background).ignoresSafeArea())
                 .task(id: layout) { await updateLayout(layout) }
-                .task(id: visiblePage) {
-                    guard let visiblePage else { return }
-                    do { try await Task.sleep(for: .seconds(3)) }
-                    catch { return }
-                    guard !Task.isCancelled, visibleReadingPage(for: geometry) == visiblePage else { return }
-                    library.recordReadRange(visiblePage.range, for: book.id)
-                }
                 .task(id: preload, priority: .utility) {
                     if let preload { await preloadAdjacentChapters(preload) }
                 }
@@ -248,27 +230,43 @@ struct Reader: View {
             if old.contains(where: { !new.contains($0) }) { paginationCache.purgeLayouts() }
             if typographyOpen { typographyDraft = library.typographyWithAvailableFont(typographyDraft) }
         }
-        .fullScreenCover(isPresented: $managingFonts) {
-            ImportedFontsPanel().folioOptionHost()
-        }
-        .fullScreenCover(item: $panel, onDismiss: {
-            if let pendingChapterEdit {
-                chapterEdit = pendingChapterEdit
-                self.pendingChapterEdit = nil
+        .sheet(isPresented: $managingFonts) {
+            NavigationStack {
+                ImportedFontsPanel()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { managingFonts = false }
+                        }
+                    }
             }
+            .folioOptionHost()
+        }
+        .sheet(item: $panel, onDismiss: {
             if let pendingNote {
                 markDraft = MarkDraft(mark: pendingNote)
                 self.pendingNote = nil
             }
         }) { panel in
-            panelContent(panel).folioOptionHost()
+            panelContent(panel)
+                .folioOptionHost()
         }
-        .fullScreenCover(item: $markDraft) { draft in
+        .sheet(item: $markDraft) { draft in
             NoteEditor(mark: draft.mark, onSave: saveMark)
         }
-        .fullScreenCover(item: $chapterEdit) { edit in
-            chapterEditor(edit)
+        .alert(chapterEdit?.title ?? "章节", isPresented: Binding(
+            get: { chapterEdit != nil }, set: { if !$0 { chapterEdit = nil } }
+        )) {
+            if case .merge? = chapterEdit {
+                Button("合并") { applyChapterEdit() }
+            } else {
+                TextField("章节标题", text: $chapterName)
+                Button("保存") { applyChapterEdit() }
+            }
+            Button("取消", role: .cancel) { chapterEdit = nil }
+        } message: {
+            if case .merge? = chapterEdit { Text("合并会将本章正文接到上一章末尾。") }
         }
+        .folioErrors(library)
     }
 
     private func readingViewport(geometry: PageGeometry, paper: ReadingSettings.Paper, editing: Bool) -> some View {
@@ -322,7 +320,7 @@ struct Reader: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay {
-            if !controls && !editing && !preview && !selection && crossPageSelection == nil, let currentPage {
+            if !controls && !editing && !preview && crossPageSelection == nil, let currentPage {
                 pageFooter(currentPage.layout, index: currentPage.index, paper: paper)
             }
         }
@@ -331,16 +329,6 @@ struct Reader: View {
     private var currentPage: PageLocation? {
         guard let pagination, pagination.pages.indices.contains(pageIndex) else { return nil }
         return PageLocation(chapter: chapterIndex, index: pageIndex, layout: pagination)
-    }
-
-    private func visibleReadingPage(for geometry: PageGeometry) -> VisibleReadingPage? {
-        guard scenePhase == .active, !controls, !typographyOpen, !selection, crossPageSelection == nil,
-              panel == nil, markDraft == nil, chapterEdit == nil, !importingFont, !managingFonts,
-              navigation == nil, landingPage == nil, pagingTouch == nil, displayedRevision == documentRevision,
-              let page = currentPage, page.layout.geometry == geometry else { return nil }
-        let range = page.layout.sourceRange(of: page.index)
-        guard range.length > 0 else { return nil }
-        return VisibleReadingPage(layoutID: page.layout.id, range: range.location..<NSMaxRange(range))
     }
 
     private func page(_ pagination: Pagination, index: Int, paper: ReadingSettings.Paper,
@@ -359,22 +347,37 @@ struct Reader: View {
                     .accessibilityAddTraits(.isHeader)
             } else if showsCaption {
                 Text(chapter.displayTitle)
-                    .font(Font(geometry.displayFonts.runningHeader))
+                    .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
                     .frame(width: geometry.bodyWidth, alignment: .leading)
                     .offset(x: geometry.leftMargin, y: 16)
             }
             PageText(pagination: pagination, index: index, marks: marks,
                      size: bodySize, paper: paper, searchMatch: searchMatch,
+                     canSplit: book.format != .epub,
                      selectingAcrossPages: selectingAcrossPages, selectedRange: selectedRange,
+                     onMark: { kind, range in
+                         makeMark(kind, range: pagination.sourceSelection(on: index, range: range))
+                     },
+                     onSplit: { offset in
+                         chapterName = ""
+                         chapterEdit = .split(pagination.sourceSelection(on: index,
+                             range: NSRange(location: offset, length: 0)).location)
+                     },
+                     beginCrossPageSelection: { range in
+                         guard isActive(), navigation == nil, landingPage == nil else { return }
+                         let anchor = pagination.sourceSelection(on: index, range: range)
+                         guard anchor.length > 0 else { return }
+                         selection = false
+                         controls = false
+                         crossPageSelection = CrossPageSelection(anchor: anchor)
+                     },
                      selectEndpoint: { range in
                          guard isActive(), navigation == nil, landingPage == nil else { return }
                          pagingTouch?.selectedEndpoint = true
                          crossPageSelection?.endpoint = pagination.sourceSelection(on: index, range: range)
                      },
-                     selectionChanged: {
-                         if isActive(), crossPageSelection == nil { activeSelection = $0 }
-                     })
+                     selectionChanged: { if isActive(), crossPageSelection == nil { selection = $0 } })
                 .frame(width: bodySize.width, height: bodySize.height)
                 .offset(x: geometry.leftMargin, y: bodyTop)
         }
@@ -455,9 +458,6 @@ struct Reader: View {
         .padding(.horizontal, 16)
         .frame(height: 52)
         .background(FolioColors.paper)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(FolioColors.rule).frame(height: 1).accessibilityHidden(true)
-        }
     }
 
     private var bottomBar: some View {
@@ -469,7 +469,7 @@ struct Reader: View {
                 withAnimation(typographyAnimation) {
                     typographyDraft = activeSettings
                     typographyOpen = true
-                    activeSelection = nil
+                    selection = false
                 }
             }
             dockButton(.marks) { open(.marks) }
@@ -491,53 +491,6 @@ struct Reader: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(icon.title)
-    }
-
-    private func selectionBar(_ selected: PageText.Selection, page: PageLocation) -> some View {
-        let range = page.layout.sourceSelection(on: page.index, range: selected.range)
-        return HStack(spacing: 0) {
-            selectionButton("复制") {
-                selected.clear()
-                UIPasteboard.general.string = source.substring(with: range)
-            }
-            selectionButton("划线") {
-                selected.clear()
-                makeMark(.highlight, range: range)
-            }
-            selectionButton("写笔记") {
-                selected.clear()
-                makeMark(.note, range: range)
-            }
-            selectionButton("跨页选择") {
-                guard navigation == nil, landingPage == nil, range.length > 0 else { return }
-                selected.clear()
-                activeSelection = nil
-                controls = false
-                crossPageSelection = CrossPageSelection(anchor: range)
-            }
-            if book.format != .epub {
-                selectionButton("在此分章") {
-                    selected.clear()
-                    chapterName = ""
-                    chapterEdit = .split(range.location)
-                }
-            }
-            Button(action: selected.clear) { FolioIcon("xmark") }.accessibilityLabel("取消文字选择")
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(FolioColors.ink)
-        .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) { Rectangle().fill(FolioColors.rule).frame(height: 1) }
-    }
-
-    private func selectionButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.callout)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
-                .contentShape(Rectangle())
-        }
     }
 
     private var crossPageBar: some View {
@@ -595,8 +548,7 @@ struct Reader: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Color(uiColor: paper.ink))
-        .background(Color(uiColor: paper.background))
-        .overlay { Rectangle().strokeBorder(FolioColors.rule).allowsHitTesting(false) }
+        .background(Color(uiColor: paper.ink).opacity(0.08), in: Capsule())
     }
 
     @ViewBuilder
@@ -612,8 +564,9 @@ struct Reader: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .foregroundStyle(FolioColors.ink)
-                .background(FolioColors.paper)
-                .overlay { Rectangle().strokeBorder(FolioColors.rule) }
+                .background(FolioColors.paper, in: Capsule())
+                .overlay { Capsule().strokeBorder(FolioColors.rule) }
+                .opacity(min(1, bookmarkPull / 28))
                 .offset(y: reduceMotion ? 0 : min(bookmarkPull * 0.32, 23) - 8)
                 .padding(.trailing, 18)
                 .allowsHitTesting(false)
@@ -643,7 +596,7 @@ struct Reader: View {
             let input = paginationInput(at: index, previewAt: position)
             if let preview = await Pagination.prepare(input: input, geometry: geometry, priority: .userInitiated),
                !Task.isCancelled, typographyOpen, activeSettings == geometry.settings,
-               FolioDisplayFonts.current == geometry.displayFonts, documentRevision == request.documentRevision {
+               documentRevision == request.documentRevision {
                 typographyPreview = preview
                 ReadingTrace.signposter.emitEvent("Typography Preview Ready")
             }
@@ -675,7 +628,7 @@ struct Reader: View {
         else { next = await prepareChapter(index, geometry: geometry, priority: .userInitiated, goal: goal) }
         guard let next, !Task.isCancelled, navigation == request.navigation,
               !typographyOpen, activeSettings == geometry.settings, scenePhase == .active,
-              FolioDisplayFonts.current == geometry.displayFonts, documentRevision == request.documentRevision else { return }
+              documentRevision == request.documentRevision else { return }
         typographyPreview = nil
         navigation = nil
         if sameLayout, case .turn(_, let page, let direction, let slot) = request.navigation?.target {
@@ -702,7 +655,7 @@ struct Reader: View {
         chapterIndex = index
         pageIndex = targetPage
         pagination = next
-        activeSelection = nil
+        selection = false
         if let request = request.navigation {
             switch request.history {
             case .remember:
@@ -752,7 +705,6 @@ struct Reader: View {
     private func importReadingFont(_ result: Result<URL, Error>) {
         do {
             let face = try library.importFont(result.get())
-            guard !FolioDisplayFonts.isDisplayFace(face.name) else { return }
             var update = activeSettings
             update.fontName = face.name
             typographyDraft = update
@@ -766,13 +718,7 @@ struct Reader: View {
     private func panelContent(_ panel: Panel) -> some View {
         switch panel {
         case .directory:
-            let coverage = library.book(book.id)?.readingCoverage
             DirectoryPanel(chapters: document.chapters, current: chapterIndex, revision: documentRevision, editable: book.format != .epub,
-                           isRead: { index in
-                               guard let coverage else { return false }
-                               let body = document.bodyRange(at: index, in: source)
-                               return coverage.contains(body.location..<NSMaxRange(body))
-                           },
                            rescanText: book.format == .txt ? document.text : nil,
                            go: goToChapter, rename: renameChapter, merge: mergeChapter,
                            update: { chapters in
@@ -1086,7 +1032,7 @@ struct Reader: View {
             self.searchMatch = nil
         }
         persist(target.id)
-        activeSelection = nil
+        selection = false
         if turnHaptics && feedback { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
     }
 
@@ -1226,47 +1172,18 @@ struct Reader: View {
     }
 
     private func renameChapter(_ index: Int) {
-        chapterName = document.chapters[index].displayTitle
-        pendingChapterEdit = .rename(index)
         panel = nil
+        chapterName = document.chapters[index].displayTitle
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { chapterEdit = .rename(index) }
     }
 
     private func mergeChapter(_ index: Int) {
-        pendingChapterEdit = .merge(index)
         panel = nil
-    }
-
-    private func chapterEditor(_ edit: ChapterEdit) -> some View {
-        let merging: Bool
-        if case .merge = edit { merging = true } else { merging = false }
-        return VStack(alignment: .leading, spacing: 16) {
-            if merging {
-                Text("合并会将本章正文接到上一章末尾。")
-            } else {
-                TextField("章节标题", text: $chapterName)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: FolioDesign.tapTarget)
-                    .background(FolioColors.surface)
-                    .overlay { Rectangle().strokeBorder(FolioColors.rule).allowsHitTesting(false) }
-                    .submitLabel(.done)
-                    .onSubmit(applyChapterEdit)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(FolioDesign.inset)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .folioPanelTitle(edit.title, leading: {
-            Button("取消") { chapterEdit = nil }.folioHeaderAction()
-        }, trailing: {
-            Button(merging ? "合并" : "保存", action: applyChapterEdit)
-                .folioHeaderAction()
-                .foregroundStyle(merging ? FolioColors.destructive : FolioColors.ink)
-        })
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { chapterEdit = .merge(index) }
     }
 
     private func applyChapterEdit() {
         guard let chapterEdit else { return }
-        defer { self.chapterEdit = nil }
         var edited = document
         var nextOffset = position
         let name = chapterName.trimmingCharacters(in: .whitespacesAndNewlines)

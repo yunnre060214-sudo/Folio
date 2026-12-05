@@ -80,7 +80,7 @@ struct ReadingNavigationControls: View {
             SettingsRule()
             SettingsChoice(title: "点按翻页", values: PageTapZone.allCases, selection: $tapZone, label: \.rawValue)
             SettingsRule()
-            FolioToggle(title: "翻页触感", isOn: $haptics)
+            Toggle("翻页触感", isOn: $haptics)
                 .tint(FolioColors.toggle)
                 .settingsRow()
         }

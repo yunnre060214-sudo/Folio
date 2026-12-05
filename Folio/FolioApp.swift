@@ -18,7 +18,6 @@ struct FolioApp: App {
     var body: some Scene {
         WindowGroup {
             Shelf()
-                .folioErrors(library)
                 .folioOptionHost()
                 .environmentObject(library)
                 .tint(FolioColors.ink)
@@ -134,10 +133,10 @@ struct Shelf: View {
             }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: types, allowsMultipleSelection: true, onCompletion: importBooks)
-        .fullScreenCover(isPresented: $showSettings, onDismiss: presentPendingImports) {
+        .sheet(isPresented: $showSettings, onDismiss: presentPendingImports) {
             SettingsPanel().folioOptionHost()
         }
-        .fullScreenCover(item: $editingBook, onDismiss: presentPendingImports) { book in
+        .sheet(item: $editingBook, onDismiss: presentPendingImports) { book in
             BookMetadataEditor(book: book) { title, author in
                 library.change(book.id) {
                     $0.title = title
@@ -145,12 +144,13 @@ struct Shelf: View {
                 }
             }
         }
-        .fullScreenCover(item: $importRequest, onDismiss: finishImport) { request in
+        .sheet(item: $importRequest, onDismiss: finishImport) { request in
             ImportReview(request: request) { importedBookToOpen = $0 }
         }
         .sheet(item: $exportFile, onDismiss: presentPendingImports) { file in
             ShelfShareSheet(url: file.url) { exportFile = nil }
         }
+        .folioErrors(library)
         .onAppear {
             ReadingTrace.signposter.emitEvent("Shelf Appeared")
             presentPendingImports()
@@ -165,10 +165,14 @@ struct Shelf: View {
 
     private var header: some View {
         HStack(spacing: 4) {
-            Text("Folio")
-                .font(Font(FolioDisplayFonts.current.wordmark))
-                .lineLimit(1)
-                .frame(minHeight: 54)
+            Image("ShelfMark")
+                .resizable()
+                .renderingMode(.original)
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: 54, height: 54)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityLabel("Folio")
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("shelf.brand")
             Spacer()
@@ -438,6 +442,12 @@ struct Shelf: View {
 
 extension View {
     func folioErrors(_ library: Library) -> some View {
-        folioMessage("Folio", message: Binding(get: { library.error }, set: { library.error = $0 }))
+        alert("Folio", isPresented: Binding(
+            get: { library.error != nil }, set: { if !$0 { library.error = nil } }
+        )) {
+            Button("好", role: .cancel) { library.error = nil }
+        } message: {
+            Text(library.error ?? "")
+        }
     }
 }

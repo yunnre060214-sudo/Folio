@@ -89,9 +89,9 @@ struct ShelfBookLabel: View {
                 Text(progressLabel).font(.footnote.monospacedDigit())
                 if book.position > 0 {
                     GeometryReader { proxy in
-                        Rectangle().fill(FolioColors.rule)
+                        Capsule().fill(FolioColors.rule)
                             .overlay(alignment: .leading) {
-                                Rectangle().fill(FolioColors.ink).frame(width: proxy.size.width * book.progress)
+                                Capsule().fill(FolioColors.ink).frame(width: proxy.size.width * book.progress)
                             }
                     }
                     .frame(width: 35, height: 2)
@@ -143,7 +143,7 @@ struct ShelfBookLabel: View {
 
     private var fallbackCover: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Rectangle().fill(FolioColors.secondaryInk).frame(width: 15, height: 2).accessibilityHidden(true)
+            Capsule().fill(FolioColors.ink.opacity(0.55)).frame(width: 15, height: 2).accessibilityHidden(true)
             Text(book.title)
                 .font(.system(.headline, design: .serif, weight: .semibold))
                 .lineLimit(4)
@@ -182,23 +182,23 @@ struct BookMetadataEditor: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            Form {
                 TextField("书名", text: $title)
                 TextField("作者", text: $author)
             }
-            .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(FolioColors.paper)
-            .folioPanelTitle("编辑书籍", leading: {
-                Button("取消") { dismiss() }.folioHeaderAction()
-            }, trailing: {
-                Button("保存") {
-                    save(cleanTitle, author.trimmingCharacters(in: .whitespacesAndNewlines))
-                    dismiss()
+            .folioPanelTitle("编辑书籍")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        save(cleanTitle, author.trimmingCharacters(in: .whitespacesAndNewlines))
+                        dismiss()
+                    }
+                    .disabled(cleanTitle.isEmpty)
                 }
-                .folioHeaderAction()
-                .disabled(cleanTitle.isEmpty)
-            })
+            }
         }
     }
 

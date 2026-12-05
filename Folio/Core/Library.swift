@@ -140,12 +140,10 @@ final class Library: ObservableObject {
     private struct ReadingActivity {
         var position: Int?
         var opened: Date?
-        var coverage: ReadingCoverage?
 
         func apply(to book: inout Book) {
             if let position { book.position = position }
             if let opened { book.opened = opened }
-            if let coverage { book.readingCoverage = coverage }
         }
     }
 
@@ -200,7 +198,6 @@ final class Library: ObservableObject {
         } catch {
             if self.error == nil { self.error = "无法读取导入的字体。\(error.localizedDescription)" }
         }
-        FolioDisplayFonts.registerBundledFaces()
     }
 
     private func loadInventory() {
@@ -413,19 +410,6 @@ final class Library: ObservableObject {
         guard canWriteInventory else { return }
         if let position { activity[id, default: ReadingActivity()].position = position }
         if let opened { activity[id, default: ReadingActivity()].opened = opened }
-        scheduleReadingCheckpoint()
-    }
-
-    func recordReadRange(_ range: Range<Int>, for id: String) {
-        guard canWriteInventory, let book = book(id), range.lowerBound >= 0,
-              range.upperBound <= book.length else { return }
-        var coverage = book.readingCoverage ?? ReadingCoverage()
-        guard coverage.insert(range) else { return }
-        activity[id, default: ReadingActivity()].coverage = coverage
-        scheduleReadingCheckpoint()
-    }
-
-    private func scheduleReadingCheckpoint() {
         guard activityTimer == nil, !activity.isEmpty else { return }
         // An active reading session checkpoints even when turns never stop long enough to debounce.
         activityTimer = Task { [weak self] in
@@ -592,7 +576,6 @@ final class Library: ObservableObject {
             if unregistered { try? registerFontFile(url) }
             throw error
         }
-        FolioDisplayFonts.registerBundledFaces()
         fonts.removeAll { $0.file == url }
         reconcileFontSelections()
     }
