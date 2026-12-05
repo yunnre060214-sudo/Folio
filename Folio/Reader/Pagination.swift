@@ -16,8 +16,8 @@ struct PageGeometry: Hashable, Sendable {
     var headerTop: CGFloat { max(58, fullHeight * 0.133 - topInset) }
     var normalBodyTop: CGFloat { max(54, 82 - topInset) + (settings.topPadding ?? 0) }
     var bodyBottom: CGFloat { max(normalBodyTop + font.lineHeight + 8, height - footerSpace - (settings.bottomPadding ?? 0)) }
-    var numberFont: UIFont { settings.font(size: min(31, max(23, settings.size * 1.12)), heading: true) }
-    var titleFont: UIFont { settings.font(size: min(36, max(27, settings.size * 1.35)), heading: true) }
+    var numberFont: UIFont { ReaderChapterTypography.numberFont }
+    var titleFont: UIFont { ReaderChapterTypography.titleFont }
     var font: UIFont { settings.font(size: settings.size) }
 
     func bodyTop(for chapter: Chapter, opening: Bool) -> CGFloat {
@@ -25,7 +25,7 @@ struct PageGeometry: Hashable, Sendable {
         let titleHeight = min(titleFont.lineHeight * 4 + 11, ceil((chapter.title as NSString).boundingRect(
             with: CGSize(width: bodyWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: titleFont], context: nil
+            attributes: [.font: titleFont, .paragraphStyle: ReaderChapterTypography.titleParagraph], context: nil
         ).height) + 16)
         let numberHeight = chapter.number.isEmpty ? 0 : numberFont.lineHeight + (chapter.title.isEmpty ? 0 : 21)
         let clearance = headerTop + numberHeight + (chapter.title.isEmpty ? 0 : titleHeight) + 20
@@ -48,6 +48,31 @@ struct PageGeometry: Hashable, Sendable {
         var attributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: style()]
         if let tracking = settings.tracking, tracking != 0 { attributes[.kern] = tracking }
         return attributes
+    }
+}
+
+/// Chapter display typography is independent from every body-text setting, including imported faces.
+enum ReaderChapterTypography {
+    static let titleLineSpacing: CGFloat = 5
+    static let numberFont = font(ofSize: 26)
+    static let titleFont = font(ofSize: 32)
+
+    static var titleParagraph: NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = titleLineSpacing
+        style.lineBreakMode = .byWordWrapping
+        return style
+    }
+
+    private static func font(ofSize size: CGFloat) -> UIFont {
+        // Songti provides an actual CJK serif face (important even if a title is entirely Chinese).
+        if let songti = UIFont(name: "STSongti-SC-Bold", size: size) { return songti }
+        let systemBold = UIFont.systemFont(ofSize: size, weight: .bold)
+        if let serif = systemBold.fontDescriptor.withDesign(.serif) {
+            let bold = serif.withSymbolicTraits(serif.symbolicTraits.union(.traitBold)) ?? serif
+            return UIFont(descriptor: bold, size: size)
+        }
+        return UIFont(name: "Georgia-Bold", size: size) ?? systemBold
     }
 }
 

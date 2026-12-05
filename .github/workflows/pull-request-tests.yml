@@ -1,0 +1,26 @@
+name: Folio PR simulator tests
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Folio/**"
+      - "Tests/**"
+      - "UITests/**"
+      - "Scripts/build-ipa.sh"
+      - "project.yml"
+      - ".github/workflows/pull-request-tests.yml"
+permissions:
+  contents: read
+concurrency:
+  group: folio-pr-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Run unit and UI tests on an iPhone simulator
+        run: bash Scripts/build-ipa.sh --test-only

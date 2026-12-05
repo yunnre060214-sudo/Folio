@@ -72,17 +72,17 @@ struct SettingsChoice<Value: Hashable>: View {
     @Binding var selection: Value
     let label: (Value) -> String
 
+    @Environment(\.folioOptions) private var options
+
     var body: some View {
-        Menu {
-            ForEach(values, id: \.self) { option in
-                Button { selection = option } label: {
-                    if option == selection { Label(label(option), systemImage: "checkmark") }
-                    else { Text(label(option)) }
-                }
-            }
+        Button {
+            options(title: title, choices: values.map { option in
+                FolioChoice(title: label(option), isSelected: option == selection) { selection = option }
+            })
         } label: {
             SettingsRowLabel(title: title, value: label(selection), disclosure: "chevron.up.chevron.down")
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(title)
         .accessibilityValue(label(selection))
     }

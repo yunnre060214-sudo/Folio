@@ -8,6 +8,16 @@ enum FolioColors {
         traits.userInterfaceStyle == .dark ? .black : .white
     })
     static let toggle = Color(red: 0.00, green: 0.39, blue: 0.91)
+    static let secondaryInk = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.71, green: 0.76, blue: 0.83, alpha: 1)
+            : UIColor(red: 0.31, green: 0.36, blue: 0.43, alpha: 1)
+    })
+    static let destructive = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 1.00, green: 0.53, blue: 0.51, alpha: 1)
+            : UIColor(red: 0.67, green: 0.17, blue: 0.16, alpha: 1)
+    })
     static let surface = ink.opacity(0.08)
     static let rule = ink.opacity(0.12)
 }
