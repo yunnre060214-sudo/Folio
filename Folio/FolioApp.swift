@@ -13,11 +13,20 @@ struct FolioApp: App {
         #endif
         return Library()
     }
+    @MainActor private static var shelfDefaults: UserDefaults {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-folio-test-reader") {
+            return ReaderTestLibrary.shelfDefaults
+        }
+        #endif
+        return .standard
+    }
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             Shelf()
+                .defaultAppStorage(Self.shelfDefaults)
                 .folioOptionHost()
                 .environmentObject(library)
                 .tint(FolioColors.ink)
@@ -52,6 +61,7 @@ struct Shelf: View {
     @State private var showImporter = false
     @State private var showSettings = false
     @State private var showSearch = false
+    @State private var focusNewSearch = false
     @State private var query = ""
     @State private var importRequest: ImportRequest?
     @State private var pendingImportFiles: [ImportFileAccess] = []
@@ -63,6 +73,11 @@ struct Shelf: View {
     @State private var openingBook = false
     @State private var openTask: Task<Void, Never>?
     @State private var shelfPosition: String?
+    @State private var returnLocation: ShelfReturnLocation?
+    @State private var pendingShelfRestore: ShelfReturnLocation?
+    @State private var lastReadBookID: String?
+    @State private var pendingLocateBookID: String?
+    @AccessibilityFocusState private var focusedBookID: String?
     @AppStorage("folio.activeBook") private var activeBook = ""
     @AppStorage("folio.shelf.layout") private var layout = ShelfLayout.list
     @AppStorage("folio.shelf.sort") private var sort = ShelfSort.recent
@@ -88,7 +103,10 @@ struct Shelf: View {
                 }
         }
         .onChange(of: readingPath.isEmpty) { _, returned in
-            if returned { activeBook = "" }
+            guard returned else { return }
+            activeBook = ""
+            pendingShelfRestore = returnLocation
+            returnLocation = nil
         }
         .onOpenURL { enqueueImports([$0]) }
     }
@@ -96,15 +114,14 @@ struct Shelf: View {
     private var shelf: some View {
         let books = sort.books(library.books, matching: query)
         return VStack(alignment: .leading, spacing: 0) {
-            header
+            header(lastReadBook: books.first(where: { $0.id == lastReadBookID }))
             if library.books.isEmpty {
                 emptyShelf
             } else {
                 shelfControls(count: books.count)
                 if showSearch { searchField.transition(.opacity) }
-                Rectangle().fill(FolioColors.rule).frame(height: 1)
+                FolioDivider()
                     .padding(.horizontal, FolioDesign.inset)
-                    .accessibilityHidden(true)
                 if books.isEmpty {
                     shelfPlaceholder("没有匹配的书籍", icon: "magnifyingglass", action: "清空搜索") {
                         query = ""
@@ -164,7 +181,7 @@ struct Shelf: View {
         }
     }
 
-    private var header: some View {
+    private func header(lastReadBook: Book?) -> some View {
         HStack(spacing: 4) {
             Text("Folio")
                 .font(Font(library.editorialFaces.font(.display, size: min(wordmarkSize, 64))))
@@ -174,6 +191,15 @@ struct Shelf: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("shelf.brand")
             Spacer()
+            if let book = lastReadBook, !openingBook {
+                Button {
+                    searchFocused = false
+                    pendingLocateBookID = book.id
+                } label: { FolioIcon("location") }
+                .accessibilityLabel("定位刚才阅读的书")
+                .accessibilityHint(book.title)
+                .accessibilityIdentifier("shelf.locateLastRead")
+            }
             Button { showSettings = true } label: { FolioIcon("gearshape") }
                 .accessibilityLabel("阅读设置")
             Button { showImporter = true } label: { FolioIcon("plus") }
@@ -228,6 +254,7 @@ struct Shelf: View {
                     searchFocused = false
                     query = ""
                 }
+                focusNewSearch = !showSearch
                 withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) { showSearch.toggle() }
             } label: {
                 FolioIcon(showSearch ? "xmark" : "magnifyingglass")
@@ -265,6 +292,8 @@ struct Shelf: View {
                 .focused($searchFocused)
                 .textInputAutocapitalization(.never)
                 .submitLabel(.search)
+                .onSubmit { searchFocused = false }
+                .accessibilityIdentifier("shelf.search")
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -281,34 +310,66 @@ struct Shelf: View {
         .background(FolioColors.surface, in: RoundedRectangle(cornerRadius: FolioDesign.controlRadius))
         .padding(.horizontal, FolioDesign.inset)
         .padding(.bottom, 9)
-        .task { searchFocused = true }
+        .task {
+            guard focusNewSearch else { return }
+            focusNewSearch = false
+            searchFocused = true
+        }
     }
 
     private func bookCollection(_ books: [Book]) -> some View {
-        ScrollView {
-            if layout == .covers {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: coverWidth, maximum: max(165, coverWidth)), spacing: 12)], spacing: 18) {
-                    ForEach(books) { book in bookButton(book) }
-                }
-                .scrollTargetLayout()
-                .padding(.top, 16)
-                .transition(.opacity)
-            } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(books) { book in
-                        bookButton(book)
-                        Rectangle().fill(FolioColors.rule).frame(height: 1)
-                            .accessibilityHidden(true)
+        ScrollViewReader { proxy in
+            ScrollView {
+                if layout == .covers {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: coverWidth, maximum: max(165, coverWidth)), spacing: 12)], spacing: 18) {
+                        ForEach(books) { book in bookButton(book).id(book.id) }
                     }
+                    .scrollTargetLayout()
+                    .padding(.top, 16)
+                    .transition(.opacity)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(books) { book in
+                            VStack(spacing: 0) {
+                                bookButton(book)
+                                FolioDivider()
+                            }
+                            .id(book.id)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .transition(.opacity)
                 }
-                .scrollTargetLayout()
-                .transition(.opacity)
+            }
+            .scrollPosition(id: $shelfPosition, anchor: .top)
+            .scrollDismissesKeyboard(.interactively)
+            .contentMargins(.horizontal, FolioDesign.inset, for: .scrollContent)
+            .contentMargins(.bottom, 20, for: .scrollContent)
+            .task(id: pendingShelfRestore) {
+                guard let restore = pendingShelfRestore, readingPath.isEmpty else { return }
+                await Task.yield()
+                guard !Task.isCancelled, pendingShelfRestore == restore else { return }
+                pendingShelfRestore = nil
+                guard let id = restore.target(in: books) else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    shelfPosition = id
+                    proxy.scrollTo(id, anchor: .top)
+                }
+                // Avoid having VoiceOver scroll away from the restored viewport.
+                if id == restore.openedBookID { focusedBookID = id }
+            }
+            .onChange(of: pendingLocateBookID) { _, id in
+                guard let id else { return }
+                pendingLocateBookID = nil
+                guard books.contains(where: { $0.id == id }) else { return }
+                withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) {
+                    proxy.scrollTo(id, anchor: .center)
+                }
+                focusedBookID = id
             }
         }
-        .scrollPosition(id: $shelfPosition)
-        .scrollDismissesKeyboard(.interactively)
-        .contentMargins(.horizontal, FolioDesign.inset, for: .scrollContent)
-        .contentMargins(.bottom, 20, for: .scrollContent)
     }
 
     private func bookButton(_ book: Book) -> some View {
@@ -335,7 +396,8 @@ struct Shelf: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { openFromShelf(book) }
             .accessibilityAction(named: Text("书籍操作")) { showBookActions(book) }
-            .id(book.id)
+            .accessibilityFocused($focusedBookID, equals: book.id)
+            .accessibilityIdentifier("shelf.book.\(book.id)")
     }
 
     private func openFromShelf(_ book: Book) {
@@ -388,6 +450,8 @@ struct Shelf: View {
                 let reading = try await library.readingContent(book.id)
                 guard !Task.isCancelled, let current = library.book(book.id) else { return }
                 guard !reading.content.document.chapters.isEmpty else { throw ImportError.empty }
+                returnLocation = ShelfReturnLocation(anchorID: shelfPosition, openedBookID: current.id)
+                lastReadBookID = current.id
                 activeBook = current.id
                 library.recordReading(current.id, opened: .now)
                 readingPath.append(ReadingSession(book: current, content: reading.content,

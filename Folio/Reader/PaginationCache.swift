@@ -7,9 +7,15 @@ final class PaginationCache {
         let geometry: PageGeometry
     }
 
-    private struct Work {
+    private final class Work {
         let id = UUID()
         let task: Task<Pagination?, Never>
+        var speculative: Bool
+
+        init(speculative: Bool, task: Task<Pagination?, Never>) {
+            self.speculative = speculative
+            self.task = task
+        }
     }
 
     private let capacity = 5
@@ -43,9 +49,10 @@ final class PaginationCache {
             if let cached, cached.covers(goal) { return cached }
             let work: Work
             if let existing = pending[key] {
+                if priority == .userInitiated { existing.speculative = false }
                 work = existing
             } else {
-                work = Work(task: Task.detached(priority: priority) {
+                work = Work(speculative: priority != .userInitiated, task: Task.detached(priority: priority) {
                     guard !Task.isCancelled else { return nil }
                     if let cached { return try? cached.extended(through: goal) }
                     return try? Pagination(input: input(), geometry: geometry, goal: goal)
@@ -61,6 +68,12 @@ final class PaginationCache {
             if prepared.covers(goal) { return prepared }
         }
         return nil
+    }
+
+    func cancelSpeculation() {
+        for key in Array(pending.keys) where pending[key]?.speculative == true {
+            pending.removeValue(forKey: key)?.task.cancel()
+        }
     }
 
     func cancelWork(keeping chapter: Int? = nil, geometry: PageGeometry? = nil) {

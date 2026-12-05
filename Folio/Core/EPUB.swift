@@ -22,6 +22,7 @@ enum EPUB {
     }
 
     static func read(_ bytes: Data) throws -> Publication {
+        try Task.checkCancellation()
         let zip = try ZIP(bytes)
         if zip.contains("META-INF/rights.xml") { throw ImportError.protected }
         let container = ContainerXML()
@@ -59,8 +60,9 @@ enum EPUB {
             expandedBytes += raw.count
             let xhtml = ContentXML()
             try parse(raw, with: xhtml)
-            let body = xhtml.text as NSString
-            guard body.length > 0, !xhtml.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let chapterText = xhtml.text
+            let body = chapterText as NSString
+            guard body.length > 0, !chapterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             if !text.isEmpty {
                 text += "\n\n"
                 textLength += 2
@@ -85,14 +87,27 @@ enum EPUB {
             }
 
             let starts = chapterStarts.keys.sorted()
+            // Both the chapter starts and parsed heading starts are in source order.
+            // For EPUBs with thousands of TOC links to one XHTML file, avoid rescanning
+            // all preceding headings for every chapter.
+            let headings = xhtml.headings
+            var nextHeading = 0
             for (index, offset) in starts.enumerated() {
+                try Task.checkCancellation()
                 let next = index + 1 < starts.count ? starts[index + 1] : body.length
                 let title = chapterStarts[offset]!
                 var bodyStart = offset
-                if let heading = xhtml.headings.first(where: { $0.start >= offset && $0.start - offset <= 2 && $0.end <= next }),
-                   heading.title == title || TextImport.heading(heading.title)?.0 == title ||
-                    title.filter({ !$0.isWhitespace }) == heading.title.filter({ !$0.isWhitespace }) {
-                    bodyStart = heading.end
+                while nextHeading < headings.count && headings[nextHeading].start < offset {
+                    nextHeading += 1
+                }
+                for heading in headings[nextHeading...] {
+                    guard heading.start - offset <= 2 else { break }
+                    guard heading.end <= next else { continue }
+                    if heading.title == title || TextImport.heading(heading.title)?.0 == title ||
+                        title.filter({ !$0.isWhitespace }) == heading.title.filter({ !$0.isWhitespace }) {
+                        bodyStart = heading.end
+                    }
+                    break
                 }
                 while bodyStart < next && [10, 13, 32, 9, 0x3000].contains(body.character(at: bodyStart)) {
                     bodyStart += 1
@@ -101,23 +116,33 @@ enum EPUB {
                 chapters.append(Chapter(start: textLength + offset, bodyStart: textLength + bodyStart,
                                         number: heading.0, title: heading.1, opensPage: true))
             }
-            text += xhtml.text
+            text += chapterText
             textLength += body.length
         }
         guard !chapters.isEmpty else { throw ImportError.empty }
+        try Task.checkCancellation()
+        let cover = thumbnail(in: zip, package: package, root: root)
+        try Task.checkCancellation()
         return Publication(title: package.title, author: package.author,
                            document: BookDocument(text: text, chapters: TextImport.addContinuations(chapters, in: text as NSString)),
-                           cover: thumbnail(in: zip, package: package, root: root))
+                           cover: cover)
     }
 
     private static func thumbnail(in zip: ZIP, package: PackageXML, root: String) -> Data? {
         let modern = package.items.values.first { $0.properties.split(separator: " ").contains("cover-image") }
         let legacy = package.coverID.flatMap { package.items[$0] }
-        guard let cover = modern ?? legacy, cover.mediaType.hasPrefix("image/"),
+        guard !Task.isCancelled, let cover = modern ?? legacy, cover.mediaType.hasPrefix("image/"),
               let path = resolve(cover.href, relativeTo: root)?.0,
               let bytes = try? zip.data(path, limit: 8 * 1_024 * 1_024),
               let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(
+                source, 0, [kCGImageSourceShouldCache: false] as CFDictionary
+              ) as? [String: Any],
+              let width = properties[kCGImagePropertyPixelWidth as String] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight as String] as? Int,
+              canDecodeCover(width: width, height: height), !Task.isCancelled,
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceShouldCacheImmediately: true,
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 480
@@ -127,6 +152,13 @@ enum EPUB {
         else { return nil }
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
         return CGImageDestinationFinalize(destination) ? result as Data : nil
+    }
+
+    // A small compressed image can still advertise a huge decoded raster. The
+    // optional shelf cover may be skipped; neither prose nor the original is dropped.
+    static func canDecodeCover(width: Int, height: Int) -> Bool {
+        let pixelBudget = 32 * 1_024 * 1_024
+        return width > 0 && height > 0 && width <= 16_384 && height <= 16_384 && width <= pixelBudget / height
     }
 
     static func resolve(_ raw: String, relativeTo base: String) -> (String, String)? {
@@ -186,7 +218,10 @@ enum EPUB {
         parser.externalEntityResolvingPolicy = .never
         parser.shouldResolveExternalEntities = false
         parser.delegate = delegate
-        guard parser.parse() else { throw ImportError.epub }
+        try Task.checkCancellation()
+        let parsed = parser.parse()
+        try Task.checkCancellation()
+        guard parsed else { throw ImportError.epub }
     }
 }
 
@@ -314,6 +349,7 @@ private final class ContentXML: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes attrs: [String: String]) {
+        guard !Task.isCancelled else { parser.abortParsing(); return }
         depth += 1
         let tag = local(elementName)
         if tag == "body" { inBody = true }
@@ -332,12 +368,14 @@ private final class ContentXML: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
+        guard !Task.isCancelled else { parser.abortParsing(); return }
         guard inBody, ignoredAt == nil else { return }
         if inPre { buffer.append(string) }
         else { append(string) }
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        guard !Task.isCancelled else { parser.abortParsing(); return }
         defer { depth -= 1 }
         if let ignoredAt {
             if ignoredAt == depth { self.ignoredAt = nil }

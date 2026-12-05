@@ -9,16 +9,16 @@ struct SettingsGroup<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(FolioColors.ink.opacity(0.65))
+                .foregroundStyle(FolioColors.secondaryInk)
                 .accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, FolioDesign.panelRowInset)
             VStack(spacing: 0) { content }
                 .background(FolioColors.ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
             if let detail {
                 Text(detail)
                     .font(.footnote)
-                    .foregroundStyle(FolioColors.ink.opacity(0.65))
-                    .padding(.horizontal, 14)
+                    .foregroundStyle(FolioColors.secondaryInk)
+                    .padding(.horizontal, FolioDesign.panelRowInset)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -27,11 +27,8 @@ struct SettingsGroup<Content: View>: View {
 
 struct SettingsRule: View {
     var body: some View {
-        Rectangle()
-            .fill(FolioColors.rule)
-            .frame(height: 1)
-            .padding(.horizontal, 14)
-            .accessibilityHidden(true)
+        FolioDivider()
+            .padding(.horizontal, FolioDesign.panelRowInset)
     }
 }
 
@@ -46,19 +43,19 @@ struct SettingsRowLabel: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body)
                 if let detail {
-                    Text(detail).font(.footnote).foregroundStyle(FolioColors.ink.opacity(0.65))
+                    Text(detail).font(.footnote).foregroundStyle(FolioColors.secondaryInk)
                 }
             }
             Spacer(minLength: 6)
             if let value {
                 Text(value).font(.callout)
-                    .foregroundStyle(FolioColors.ink.opacity(0.7))
+                    .foregroundStyle(FolioColors.secondaryInk)
                     .multilineTextAlignment(.trailing)
             }
             if let disclosure {
                 Image(systemName: disclosure)
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(FolioColors.ink.opacity(0.6))
+                    .foregroundStyle(FolioColors.secondaryInk)
                     .accessibilityHidden(true)
             }
         }
@@ -91,7 +88,7 @@ struct SettingsChoice<Value: Hashable>: View {
 extension View {
     func settingsRow() -> some View {
         frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget + 8, alignment: .leading)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, FolioDesign.panelRowInset)
             .contentShape(Rectangle())
     }
 }

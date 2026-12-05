@@ -26,6 +26,8 @@ enum FolioDesign {
     static let inset: CGFloat = 24
     static let tapTarget: CGFloat = 44
     static let controlRadius: CGFloat = 8
+    static let panelSpacing: CGFloat = 22
+    static let panelRowInset: CGFloat = 14
     static let icon = Font.system(size: 20, weight: .medium)
     static let chromeAnimation = Animation.easeOut(duration: 0.13)
 }
@@ -88,13 +90,20 @@ extension View {
     }
 }
 
-/// Both reader toolbars use the same single-pixel separator; it never intercepts page taps.
-struct ReaderChromeRule: View {
+/// A flat single-pixel separator shared by the shelf and panel/reader chrome.
+struct FolioDivider: View {
+    var color: Color
     @Environment(\.displayScale) private var scale
+
+    init(color: Color = FolioColors.rule) { self.color = color }
     var body: some View {
-        Rectangle().fill(FolioColors.ink.opacity(0.28))
+        Rectangle().fill(color)
             .frame(height: 1 / max(scale, 1))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
+}
+
+struct ReaderChromeRule: View {
+    var body: some View { FolioDivider(color: FolioColors.ink.opacity(0.28)) }
 }

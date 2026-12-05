@@ -9,6 +9,17 @@ enum ShelfLayout: String {
     var title: String { self == .list ? "列表" : "封面" }
 }
 
+/// Keep the reader's return destination independent of live sort and scroll updates.
+struct ShelfReturnLocation: Hashable {
+    let anchorID: String?
+    let openedBookID: String
+
+    func target(in books: [Book]) -> String? {
+        if let anchorID, books.contains(where: { $0.id == anchorID }) { return anchorID }
+        return books.contains(where: { $0.id == openedBookID }) ? openedBookID : nil
+    }
+}
+
 enum ShelfSort: String, CaseIterable {
     case recent, title, progress
 
