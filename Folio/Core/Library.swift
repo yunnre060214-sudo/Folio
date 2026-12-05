@@ -140,10 +140,12 @@ final class Library: ObservableObject {
     private struct ReadingActivity {
         var position: Int?
         var opened: Date?
+        var coverage: ChapterReadCoverage?
 
         func apply(to book: inout Book) {
             if let position { book.position = position }
             if let opened { book.opened = opened }
+            if let coverage { book.chapterReadCoverage = coverage }
         }
     }
 
@@ -151,6 +153,11 @@ final class Library: ObservableObject {
     @Published private(set) var settings = ReadingSettings()
     @Published private(set) var appearance = AppearanceSettings()
     @Published private(set) var fonts: [FontFace] = []
+    @Published private(set) var editorialFaces = EditorialFaces.resolved()
+    private func refreshEditorialFaces() {
+        let current = EditorialFaces.resolved()
+        if current != editorialFaces { editorialFaces = current }
+    }
     @Published var error: String?
 
     private let root: URL
@@ -194,6 +201,7 @@ final class Library: ObservableObject {
                       (try? registerFontFile(url)) != nil else { continue }
                 fonts.append(contentsOf: faces)
             }
+            refreshEditorialFaces()
             reconcileFontSelections()
         } catch {
             if self.error == nil { self.error = "无法读取导入的字体。\(error.localizedDescription)" }
@@ -410,6 +418,18 @@ final class Library: ObservableObject {
         guard canWriteInventory else { return }
         if let position { activity[id, default: ReadingActivity()].position = position }
         if let opened { activity[id, default: ReadingActivity()].opened = opened }
+        scheduleReadingCheckpoint()
+    }
+
+    func recordChapterExposure(_ exposure: ChapterReadCoverage.Span, for id: String) {
+        guard canWriteInventory, let book = book(id), exposure.start >= 0, exposure.end <= book.length else { return }
+        var coverage = book.chapterReadCoverage ?? ChapterReadCoverage()
+        guard coverage.insert(exposure) else { return }
+        activity[id, default: ReadingActivity()].coverage = coverage
+        scheduleReadingCheckpoint()
+    }
+
+    private func scheduleReadingCheckpoint() {
         guard activityTimer == nil, !activity.isEmpty else { return }
         // An active reading session checkpoints even when turns never stop long enough to debounce.
         activityTimer = Task { [weak self] in
@@ -557,6 +577,7 @@ final class Library: ObservableObject {
             guard matching.isEmpty else { throw ImportError.conflictingFont }
             try registerFontFile(url)
             fonts.append(contentsOf: faces)
+            refreshEditorialFaces()
             return faces[0]
         } catch {
             try? files.removeItem(at: url)
@@ -577,6 +598,7 @@ final class Library: ObservableObject {
             throw error
         }
         fonts.removeAll { $0.file == url }
+        refreshEditorialFaces()
         reconcileFontSelections()
     }
 

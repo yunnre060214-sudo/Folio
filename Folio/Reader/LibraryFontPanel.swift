@@ -12,7 +12,12 @@ struct ImportedFontsPanel: View {
             }
             ForEach(library.fonts) { font in
                 HStack {
-                    Text(font.label)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(font.label)
+                        if let role = EditorialFaces.Role(rawValue: font.name) {
+                            Text(role.usage).font(.footnote).foregroundStyle(FolioColors.secondaryInk)
+                        }
+                    }
                     Spacer()
                     Button("删除 \(font.label)", systemImage: "trash") { confirmRemoval(font) }
                         .labelStyle(.iconOnly)

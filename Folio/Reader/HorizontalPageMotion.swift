@@ -1,5 +1,6 @@
 import Foundation
 import QuartzCore
+import os
 
 struct PageMotionSample {
     let position: CGFloat
@@ -32,6 +33,17 @@ struct PageSpring {
 
 enum PageDragPhysics {
     static let maximumLead: CGFloat = 6
+    static let maximumPredictionTime: TimeInterval = 0.012
+
+    // Predict only for the next display submission. Do not repeatedly move forward and then
+    // backward between touch events, and don't extrapolate an input delayed by a hitch.
+    static func nextDisplayPosition(_ position: CGFloat, velocity: CGFloat,
+                                    elapsed: TimeInterval, limits: ClosedRange<CGFloat>) -> CGFloat {
+        guard elapsed >= 0, elapsed < 0.034 else { return position }
+        let offset = min(maximumLead, max(-maximumLead, velocity * CGFloat(min(elapsed, maximumPredictionTime))))
+        return min(limits.upperBound, max(limits.lowerBound, position + offset))
+    }
+
     static func landingPage(from anchor: Int, position: CGFloat, velocity: CGFloat, width: CGFloat) -> Int {
         let rate: CGFloat = 0.998
         let projected = position + velocity / 1_000 * rate / (1 - rate)
@@ -47,13 +59,6 @@ enum PageDragPhysics {
         let scale = extent / (extent + abs(excess))
         // Velocity is the derivative of the displacement with respect to the finger's position.
         return (edge + excess * scale, scale * scale)
-    }
-
-    static func displayPosition(_ position: CGFloat, velocity: CGFloat, elapsed: TimeInterval,
-                                limits: ClosedRange<CGFloat>) -> CGFloat {
-        let lead = CGFloat(max(0, min(elapsed, 0.012, 0.045 - elapsed)))
-        let offset = min(maximumLead, max(-maximumLead, velocity * lead))
-        return min(limits.upperBound, max(limits.lowerBound, position + offset))
     }
 }
 
@@ -101,8 +106,16 @@ final class HorizontalPageMotion {
     private var pending: Landing?
     private var mounted: Set<Int> = []
     private var tracking: DragFrame?
-    private var displayedTouch: CFTimeInterval?
+    private var needsDragFrame = false
+    private var submittedDragFrame = false
     private var link: CADisplayLink?
+    private var trace: OSSignpostIntervalState?
+
+    private var isWaitingForVisiblePages: Bool {
+        if let tracking { return !tracking.required.allSatisfy(mounted.contains) }
+        if let pending { return !pending.required.allSatisfy(mounted.contains) }
+        return false
+    }
 
     func move(to position: CGFloat) {
         guard self.position != position else { return }
@@ -111,7 +124,9 @@ final class HorizontalPageMotion {
     }
 
     func didMount(_ slots: Set<Int>) {
+        guard mounted != slots else { return }
         mounted = slots
+        if !isWaitingForVisiblePages, needsDragFrame || pending != nil { startDisplayLink() }
     }
 
     func reset() {
@@ -122,13 +137,22 @@ final class HorizontalPageMotion {
     }
 
     func drag(to position: CGFloat, velocity: CGFloat, limits: ClosedRange<CGFloat>?, requiring slots: ClosedRange<Int>) {
-        let receivedAt = CACurrentMediaTime()
-        if tracking == nil, slots.allSatisfy(mounted.contains) {
-            move(to: position)
-            displayedTouch = receivedAt
+        let firstFrame = tracking == nil
+        tracking = DragFrame(position: position, velocity: velocity, receivedAt: CACurrentMediaTime(),
+                             limits: limits, required: slots)
+        needsDragFrame = true
+        guard !isWaitingForVisiblePages else {
+            link?.isPaused = true
+            return
         }
-        tracking = DragFrame(position: position, velocity: velocity, receivedAt: receivedAt, limits: limits, required: slots)
-        startDisplayLink()
+        if firstFrame {
+            // Give recognition an immediate visible response. Subsequent events submit at most
+            // once per refresh and use the most recent input that's available.
+            submitDragFrame(at: position)
+            needsDragFrame = false
+        } else {
+            startDisplayLink()
+        }
     }
 
     @discardableResult
@@ -139,7 +163,12 @@ final class HorizontalPageMotion {
         running = nil
         pending = nil
         tracking = nil
-        displayedTouch = nil
+        needsDragFrame = false
+        submittedDragFrame = false
+        if let trace {
+            ReadingTrace.signposter.endInterval("Horizontal Page Settle", trace)
+            self.trace = nil
+        }
         velocity = 0
         return lastVelocity
     }
@@ -151,8 +180,9 @@ final class HorizontalPageMotion {
         if slots.allSatisfy(mounted.contains) {
             start(landing)
         } else {
+            // didMount wakes an exact first frame when all required hosts are laid out.
+            // No display polling while waiting for pagination or SwiftUI publication.
             pending = landing
-            startDisplayLink()
         }
     }
 
@@ -166,35 +196,44 @@ final class HorizontalPageMotion {
         velocity = landing.velocity
         let spring = PageSpring(from: PageMotionSample(position: position, velocity: velocity), to: landing.target)
         running = (spring, CACurrentMediaTime(), landing.completion)
+        trace = ReadingTrace.signposter.beginInterval("Horizontal Page Settle")
         startDisplayLink()
     }
 
     private func startDisplayLink() {
-        guard link == nil else { return }
+        if let link {
+            link.isPaused = false
+            return
+        }
         let target = FrameTarget(owner: self)
         let displayLink = CADisplayLink(target: target, selector: #selector(FrameTarget.tick(_:)))
-        displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        // A hint, not a requirement: refresh rate remains device/system controlled.
+        displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
         displayLink.add(to: .main, forMode: .common)
         link = displayLink
     }
 
     private func tick(_ frame: CADisplayLink) {
         if let tracking {
-            guard tracking.required.allSatisfy(mounted.contains) else { return }
-            // Touch events can arrive less often than display frames. Fill the gap with a short,
-            // bounded estimate and correct it on the next real sample.
-            if displayedTouch == tracking.receivedAt, let limits = tracking.limits {
-                move(to: PageDragPhysics.displayPosition(tracking.position, velocity: tracking.velocity,
-                                                         elapsed: frame.targetTimestamp - tracking.receivedAt,
-                                                         limits: limits))
-            } else {
-                move(to: tracking.position)
-                displayedTouch = tracking.receivedAt
+            // If the necessary UIKit hosts just arrived after a delay, show the real sample
+            // first rather than guessing a position from stale velocity.
+            if needsDragFrame, !isWaitingForVisiblePages {
+                let elapsed = frame.targetTimestamp - tracking.receivedAt
+                let position = tracking.limits.map {
+                    PageDragPhysics.nextDisplayPosition(tracking.position, velocity: tracking.velocity,
+                                                        elapsed: elapsed, limits: $0)
+                } ?? tracking.position
+                needsDragFrame = false
+                submitDragFrame(at: position)
             }
+            link?.isPaused = true
             return
         }
         if let pending {
-            guard pending.required.allSatisfy(mounted.contains) else { return }
+            guard !isWaitingForVisiblePages else {
+                link?.isPaused = true
+                return
+            }
             self.pending = nil
             start(pending)
         }
@@ -209,6 +248,15 @@ final class HorizontalPageMotion {
             move(to: sample.position)
             velocity = sample.velocity
         }
+    }
+
+    private func submitDragFrame(at position: CGFloat) {
+        guard position != self.position else { return }
+        if !submittedDragFrame {
+            submittedDragFrame = true
+            ReadingTrace.signposter.emitEvent("Horizontal Drag First Submit")
+        }
+        move(to: position)
     }
 
     private final class FrameTarget: NSObject {

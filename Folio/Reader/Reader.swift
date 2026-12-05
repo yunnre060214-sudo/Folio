@@ -160,10 +160,11 @@ struct Reader: View {
             )
             let geometry = PageGeometry(width: proxy.size.width, height: proxy.size.height,
                                         topInset: proxy.safeAreaInsets.top, bottomInset: proxy.safeAreaInsets.bottom,
-                                        settings: settings, footerSpace: 55)
+                                        settings: settings, footerSpace: 55, editorialFaces: library.editorialFaces)
             let layout = LayoutRequest(geometry: geometry, editing: editingTypography, navigation: navigation,
                                        documentRevision: documentRevision, active: scenePhase == .active)
             let preload = preloadRequest(geometry: geometry, editing: editingTypography)
+            let chapterExposure = settledChapterExposure(geometry: geometry)
 
             readingViewport(geometry: geometry, paper: paper, editing: editingTypography)
                 .frame(height: geometry.height)
@@ -191,6 +192,13 @@ struct Reader: View {
                 }
                 .background(Color(uiColor: paper.background).ignoresSafeArea())
                 .task(id: layout) { await updateLayout(layout) }
+                .task(id: chapterExposure) {
+                    guard let chapterExposure else { return }
+                    do { try await Task.sleep(for: .milliseconds(1_200)) }
+                    catch { return }
+                    guard !Task.isCancelled, settledChapterExposure(geometry: geometry) == chapterExposure else { return }
+                    library.recordChapterExposure(chapterExposure, for: book.id)
+                }
                 .task(id: preload, priority: .utility) {
                     if let preload { await preloadAdjacentChapters(preload) }
                 }
@@ -347,7 +355,7 @@ struct Reader: View {
                     .accessibilityAddTraits(.isHeader)
             } else if showsCaption {
                 Text(chapter.displayTitle)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(Font(geometry.runningTitleFont))
                     .lineLimit(1)
                     .frame(width: geometry.bodyWidth, alignment: .leading)
                     .offset(x: geometry.leftMargin, y: 16)
@@ -458,6 +466,7 @@ struct Reader: View {
         .padding(.horizontal, 16)
         .frame(height: 52)
         .background(FolioColors.paper)
+        .overlay(alignment: .bottom) { ReaderChromeRule() }
     }
 
     private var bottomBar: some View {
@@ -479,7 +488,7 @@ struct Reader: View {
         .padding(.horizontal, 17)
         .frame(height: toolbarHeight)
         .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) { Rectangle().fill(FolioColors.rule).frame(height: 1) }
+        .overlay(alignment: .top) { ReaderChromeRule() }
     }
 
     private func dockButton(_ icon: ReaderDockSymbol, action: @escaping () -> Void) -> some View {
@@ -705,6 +714,7 @@ struct Reader: View {
     private func importReadingFont(_ result: Result<URL, Error>) {
         do {
             let face = try library.importFont(result.get())
+            guard EditorialFaces.Role(rawValue: face.name) == nil else { return }
             var update = activeSettings
             update.fontName = face.name
             typographyDraft = update
@@ -714,11 +724,36 @@ struct Reader: View {
         }
     }
 
+    // Only an actual foreground page at rest can count toward read coverage.
+    // Navigation, previews, transient swipes, or a panel hiding the page do not count.
+    private func settledChapterExposure(geometry: PageGeometry) -> ChapterReadCoverage.Span? {
+        guard scenePhase == .active, !typographyOpen, typographyPreview == nil, panel == nil,
+              markDraft == nil, chapterEdit == nil, !managingFonts, !importingFont, library.error == nil,
+              navigation == nil, landingPage == nil, pagingTouch == nil, displayedRevision == documentRevision,
+              let page = currentPage, page.layout.geometry == geometry else { return nil }
+        let layout = page.layout
+        let start = layout.absoluteStart(of: page.index)
+        // Include source-only boundaries (opening title, compacted blank lines, trailing whitespace)
+        // in the adjacent visible page. Never extend a partial layout to the end of the chapter.
+        let end: Int
+        if layout.pages.indices.contains(page.index + 1) {
+            end = layout.absoluteStart(of: page.index + 1)
+        } else if layout.isComplete {
+            end = document.chapterSpan(at: page.chapter, sourceLength: source.length)?.end ?? start
+        } else {
+            end = NSMaxRange(layout.sourceRange(of: page.index))
+        }
+        guard end > start else { return nil }
+        return ChapterReadCoverage.Span(start: start, end: end)
+    }
+
     @ViewBuilder
     private func panelContent(_ panel: Panel) -> some View {
         switch panel {
         case .directory:
-            DirectoryPanel(chapters: document.chapters, current: chapterIndex, revision: documentRevision, editable: book.format != .epub,
+            DirectoryPanel(chapters: document.chapters, current: chapterIndex, revision: documentRevision,
+                           coverage: library.book(book.id)?.chapterReadCoverage, sourceLength: source.length,
+                           editable: book.format != .epub,
                            rescanText: book.format == .txt ? document.text : nil,
                            go: goToChapter, rename: renameChapter, merge: mergeChapter,
                            update: { chapters in
@@ -788,9 +823,25 @@ struct Reader: View {
 
     private func prepareNearbyPages() {
         guard slidesWithFinger, let currentPage, pagingTouch == nil, landingPage == nil else { return }
-        movingPages = [PositionedPage(number: settledPageNumber, location: currentPage)]
-        _ = trackPage(settledPageNumber - nearbyPageCount)
-        _ = trackPage(settledPageNumber + nearbyPageCount)
+        func neighbors(_ direction: Int) -> [PositionedPage] {
+            var page = currentPage
+            var pages: [PositionedPage] = []
+            for distance in 1...nearbyPageCount {
+                guard let next = adjacent(to: page, direction: direction) else { break }
+                pages.append(PositionedPage(number: settledPageNumber + direction * distance, location: next))
+                page = next
+            }
+            return pages
+        }
+        // One publication for the warm window; don't present an intermediate current-only
+        // hierarchy or rebuild the hosted text pages as adjacent layouts arrive.
+        let current = PositionedPage(number: settledPageNumber, location: currentPage)
+        let prepared = Array(neighbors(-1).reversed()) + [current] + neighbors(1)
+        if prepared.count != movingPages.count || zip(prepared, movingPages).contains(where: { new, old in
+            new.number != old.number || new.id != old.id || new.location.layout.id != old.location.layout.id
+        }) {
+            movingPages = prepared
+        }
     }
 
     private func trackPage(_ number: Int) -> PositionedPage? {
@@ -813,8 +864,15 @@ struct Reader: View {
 
     private func dragPosition(_ rawPosition: CGFloat, width: CGFloat)
         -> (position: CGFloat, velocityScale: CGFloat, limits: ClosedRange<CGFloat>, required: ClosedRange<Int>) {
-        _ = trackPage(Int(floor(rawPosition / width)))
-        _ = trackPage(Int(ceil(rawPosition / width)))
+        let sampleSlot = rawPosition / width
+        let firstSlot = Int(floor(sampleSlot))
+        let lastSlot = Int(ceil(sampleSlot))
+        if movingPages.isEmpty || firstSlot < (movingPages.first?.number ?? settledPageNumber) {
+            _ = trackPage(firstSlot)
+        }
+        if lastSlot > (movingPages.last?.number ?? settledPageNumber) {
+            _ = trackPage(lastSlot)
+        }
         let lower = CGFloat(movingPages.first?.number ?? settledPageNumber) * width
         let upper = CGFloat(movingPages.last?.number ?? settledPageNumber) * width
         let limits = lower...upper

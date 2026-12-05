@@ -143,6 +143,7 @@ struct Book: Identifiable, Codable, Equatable {
     var typography: ReadingSettings?
     var pinned: Bool?
     var sourceDigest: String?
+    var chapterReadCoverage: ChapterReadCoverage?
 
     var progress: Double {
         min(1, Double(max(position, 0)) / Double(max(length - 1, 1)))

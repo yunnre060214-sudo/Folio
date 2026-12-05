@@ -37,6 +37,15 @@ struct ReadingSurfacePage<Content: View> {
     let content: Content
 }
 
+// This track intentionally hosts pages outside its local bounds. The fixed viewport clips
+// the result; allow UIKit to reach those live children after a translated page settles.
+final class ReadingPageTrack: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard let viewport = superview else { return super.point(inside: point, with: event) }
+        return viewport.bounds.contains(convert(point, to: viewport))
+    }
+}
+
 struct ReadingTouchSurface<Content: View>: UIViewControllerRepresentable {
     let motion: HorizontalPageMotion
     let pinned: Bool
@@ -54,10 +63,14 @@ struct ReadingTouchSurface<Content: View>: UIViewControllerRepresentable {
         controller.update(pages: pages, pinned: pinned)
     }
 
+    static func dismantleUIViewController(_ controller: SurfaceController, coordinator: ()) {
+        controller.disconnect()
+    }
+
     final class SurfaceController: UIViewController {
         let touchObserver: TouchObserver
         private let motion: HorizontalPageMotion
-        private let track = UIView()
+        private let track = ReadingPageTrack()
         private struct MountedPage {
             let host: UIHostingController<Content>
             var revision: ReadingSurfacePage<Content>.Revision
@@ -65,6 +78,8 @@ struct ReadingTouchSurface<Content: View>: UIViewControllerRepresentable {
         }
 
         private var pinned = false
+        private var availableSlots: Set<Int> = []
+        private var trackX: CGFloat = 0
         private var hosts: [Int: MountedPage] = [:]
         private struct PageSubmission: Equatable {
             let layout: UUID
@@ -93,9 +108,10 @@ struct ReadingTouchSurface<Content: View>: UIViewControllerRepresentable {
 
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
-            track.bounds = CGRect(origin: track.bounds.origin, size: view.bounds.size)
+            track.bounds.size = view.bounds.size
             track.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
             layoutPages()
+            reportMountedPages()
             submitReadablePage()
         }
 
@@ -138,18 +154,27 @@ struct ReadingTouchSurface<Content: View>: UIViewControllerRepresentable {
                         mounted = MountedPage(host: host, revision: page.revision, offset: page.offset)
                         changed.insert(page.id)
                     }
-                    mounted.host.view.accessibilityElementsHidden = !page.accessible
-                    mounted.host.view.isUserInteractionEnabled = page.interactive
+                    if mounted.host.view.accessibilityElementsHidden == page.accessible {
+                        mounted.host.view.accessibilityElementsHidden = !page.accessible
+                    }
+                    if mounted.host.view.isUserInteractionEnabled != page.interactive {
+                        mounted.host.view.isUserInteractionEnabled = page.interactive
+                    }
                     hosts[page.id] = mounted
                 }
                 layoutPages(updating: changed)
                 translateTrack(to: motion.position)
             }
-            motion.didMount(pinned ? [] : Set(pages.map(\.slot)))
+            availableSlots = Set(pages.map(\.slot))
+            reportMountedPages()
             readablePage = pages.first(where: \.accessible).map {
                 PageSubmission(layout: $0.revision.layout, index: $0.revision.pageIndex)
             }
             submitReadablePage()
+        }
+
+        private func reportMountedPages() {
+            motion.didMount(pinned || view.bounds.isEmpty ? [] : availableSlots)
         }
 
         private func submitReadablePage() {
@@ -170,15 +195,22 @@ struct ReadingTouchSurface<Content: View>: UIViewControllerRepresentable {
             }
         }
 
+        func disconnect() {
+            // A paused display link stays retained by the run loop unless invalidated.
+            motion.stop()
+            motion.positionChanged = nil
+        }
+
         private func translateTrack(to position: CGFloat) {
-            // Scroll the viewport over fixed page frames, including for UIKit hit testing.
             let x = pinned ? 0 : position
-            guard track.layer.bounds.origin.x != x else { return }
+            guard trackX != x else { return }
+            trackX = x
+            // Move just the compositor layer. Page bounds and TextKit layout stay unchanged.
+            // UIView's model-layer transform also keeps live text hit-testing aligned.
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            track.layer.bounds.origin.x = x
+            track.transform = CGAffineTransform(translationX: -x, y: 0)
             CATransaction.commit()
-            ReadingTrace.signposter.emitEvent("Page Track Moved", "x \(Double(x))")
         }
     }
 

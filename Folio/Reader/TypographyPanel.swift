@@ -48,7 +48,9 @@ struct ReaderTypographyPanel: View {
                                 get: { draft.bodyWeight == .bold },
                                 set: { draft.bodyWeight = $0 ? .bold : .standard }
                             )))
-                            .frame(minHeight: 44)
+                            .toggleStyle(.switch)
+                            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                            .accessibilityIdentifier("typography.systemBold")
                         }
                         metric("字距", $draft.letterSpacing, in: ReadingSettings.trackingRange,
                                step: ReadingSettings.trackingStep)
@@ -74,9 +76,15 @@ struct ReaderTypographyPanel: View {
                     }
                 }
                 .font(.subheadline)
-                .padding(.vertical, 5)
+                // Keep the native switch thumb and expanded hit target clear of the scroll clip,
+                // including its trailing edge on compact screens.
+                .padding(.horizontal, 8)
+                .padding(.top, 6)
+                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity)
             }
             .id(section)
+            .scrollIndicators(.hidden)
             .scrollBounceBehavior(.basedOnSize)
         }
         .padding(.horizontal, 16)

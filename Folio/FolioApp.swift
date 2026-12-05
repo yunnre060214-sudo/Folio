@@ -48,6 +48,7 @@ struct Shelf: View {
     @Environment(\.folioOptions) private var options
     @FocusState private var searchFocused: Bool
     @ScaledMetric(relativeTo: .body) private var coverWidth = 103.0
+    @ScaledMetric(relativeTo: .largeTitle) private var wordmarkSize = 42.0
     @State private var showImporter = false
     @State private var showSettings = false
     @State private var showSearch = false
@@ -165,14 +166,11 @@ struct Shelf: View {
 
     private var header: some View {
         HStack(spacing: 4) {
-            Image("ShelfMark")
-                .resizable()
-                .renderingMode(.original)
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: 54, height: 54)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityLabel("Folio")
+            Text("Folio")
+                .font(Font(library.editorialFaces.font(.display, size: min(wordmarkSize, 64))))
+                .tracking(-1)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("shelf.brand")
             Spacer()
@@ -217,7 +215,12 @@ struct Shelf: View {
 
     private func shelfControls(count: Int) -> some View {
         HStack(spacing: 4) {
-            Text("\(count) 本").font(.footnote.monospacedDigit())
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(showSearch ? "搜索结果" : "书架").font(.headline)
+                Text("\(count) 本").font(.footnote.monospacedDigit())
+                    .foregroundStyle(FolioColors.secondaryInk)
+            }
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(showSearch ? "找到 \(count) 本书" : "书架有 \(count) 本书")
             Spacer()
             Button {

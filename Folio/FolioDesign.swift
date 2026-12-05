@@ -87,3 +87,14 @@ extension View {
             .toolbarBackground(.visible, for: .navigationBar)
     }
 }
+
+/// Both reader toolbars use the same single-pixel separator; it never intercepts page taps.
+struct ReaderChromeRule: View {
+    @Environment(\.displayScale) private var scale
+    var body: some View {
+        Rectangle().fill(FolioColors.ink.opacity(0.28))
+            .frame(height: 1 / max(scale, 1))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}

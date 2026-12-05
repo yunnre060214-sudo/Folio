@@ -127,7 +127,9 @@ private struct DefaultTypographyPage: View {
                 UTType(filenameExtension: "ttf") ?? .font, UTType(filenameExtension: "otf") ?? .font
             ]) { result in
                 do {
-                    draft.fontName = try library.importFont(result.get()).name
+                    let face = try library.importFont(result.get())
+                    guard EditorialFaces.Role(rawValue: face.name) == nil else { return }
+                    draft.fontName = face.name
                     save()
                 } catch {
                     if (error as NSError).code != NSUserCancelledError { fontError = error.localizedDescription }
@@ -155,6 +157,8 @@ struct DirectoryPanel: View {
     let chapters: [Chapter]
     let current: Int
     let revision: Int
+    let coverage: ChapterReadCoverage?
+    let sourceLength: Int
     let editable: Bool
     let rescanText: String?
     let go: (Int) -> Void
@@ -186,15 +190,27 @@ struct DirectoryPanel: View {
         NavigationStack {
             ScrollViewReader { proxy in
                 List(indices, id: \.self) { index in
-                    HStack(spacing: 12) {
+                    let start = chapters[index].start
+                    let end = index + 1 < chapters.count ? chapters[index + 1].start : sourceLength
+                    let read = coverage?.contains(.init(start: start, end: end)) == true
+                    HStack(spacing: 16) {
                         Button { go(index) } label: {
-                            Text(chapters[index].displayTitle)
-                                .fontWeight(index == current ? .semibold : .regular)
-                                .foregroundStyle(FolioColors.ink)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
+                            HStack(spacing: 11) {
+                                RoundedRectangle(cornerRadius: 1.5)
+                                    .fill(index == current ? FolioColors.toggle : .clear)
+                                    .frame(width: 3, height: 18)
+                                    .accessibilityHidden(true)
+                                Text(chapters[index].displayTitle)
+                                    .fontWeight(index == current ? .semibold : .regular)
+                                    .foregroundStyle(read ? FolioColors.secondaryInk : FolioColors.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(minHeight: 46)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityValue(read ? "已阅读" : "未读完")
                         .accessibilityAddTraits(index == current ? .isSelected : [])
                         if editing {
                             Button {
@@ -207,6 +223,8 @@ struct DirectoryPanel: View {
                             .accessibilityLabel("编辑此章")
                         }
                     }
+                    .listRowInsets(EdgeInsets(top: 7, leading: FolioDesign.inset - 10,
+                                              bottom: 7, trailing: FolioDesign.inset))
                     .id(index)
                 }
                 .listStyle(.plain)

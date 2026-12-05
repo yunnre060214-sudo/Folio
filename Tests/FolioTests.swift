@@ -119,12 +119,13 @@ final class FolioTests: XCTestCase {
         XCTAssertEqual(end.position - 800, abs(far.position), accuracy: 0.001)
     }
 
-    func testDragFramePredictionIsBoundedAndExpiresWhenTheFingerStopsUpdating() {
+    func testDragFramePredictionIsBoundedAndExpiresWhenInputIsStale() {
         let limits = CGFloat(0)...CGFloat(400)
-        XCTAssertEqual(PageDragPhysics.displayPosition(100, velocity: 250, elapsed: 0.008, limits: limits), 102)
-        XCTAssertEqual(PageDragPhysics.displayPosition(100, velocity: 2_000, elapsed: 0.015, limits: limits), 106)
-        XCTAssertEqual(PageDragPhysics.displayPosition(399, velocity: 900, elapsed: 0.008, limits: limits), 400)
-        XCTAssertEqual(PageDragPhysics.displayPosition(100, velocity: 900, elapsed: 0.05, limits: limits), 100)
+        XCTAssertEqual(PageDragPhysics.nextDisplayPosition(100, velocity: 250, elapsed: 0.008, limits: limits), 102)
+        XCTAssertEqual(PageDragPhysics.nextDisplayPosition(100, velocity: 2_000, elapsed: 0.015, limits: limits), 106)
+        XCTAssertEqual(PageDragPhysics.nextDisplayPosition(399, velocity: 900, elapsed: 0.008, limits: limits), 400)
+        XCTAssertEqual(PageDragPhysics.nextDisplayPosition(100, velocity: 900, elapsed: 0.05, limits: limits), 100)
+        XCTAssertEqual(PageDragPhysics.nextDisplayPosition(100, velocity: 900, elapsed: -0.001, limits: limits), 100)
     }
 
     @MainActor

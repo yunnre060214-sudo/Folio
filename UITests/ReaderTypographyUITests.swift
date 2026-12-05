@@ -40,6 +40,15 @@ final class ReaderTypographyUITests: XCTestCase {
             if try visibleProse() != beforePreview { changed = true; break }
         }
         XCTAssertTrue(changed, "The visible book page must reflow before closing the typography panel")
+        let bold = app.switches["typography.systemBold"]
+        XCTAssertTrue(bold.waitForExistence(timeout: 5))
+        let screenBounds = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(bold.frame.minX, screenBounds.minX)
+        XCTAssertLessThanOrEqual(bold.frame.maxX, screenBounds.maxX - 8)
+        XCTAssertTrue(bold.isHittable)
+        let weight = try XCTUnwrap(bold.value as? String)
+        bold.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertNotEqual(bold.value as? String, weight, "The trailing switch must respond to a direct tap")
         let scope = app.buttons["typography.scope"]
         scope.tap()
         app.buttons["仅为本书调整"].tap()

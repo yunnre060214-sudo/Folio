@@ -8,6 +8,7 @@ struct PageGeometry: Hashable, Sendable {
     var bottomInset: CGFloat
     var settings: ReadingSettings
     var footerSpace: CGFloat = 37
+    var editorialFaces = EditorialFaces()
 
     var leftMargin: CGFloat { min(settings.leftMargin, width / 5) }
     var rightMargin: CGFloat { min(settings.rightMargin, width / 5) }
@@ -16,8 +17,9 @@ struct PageGeometry: Hashable, Sendable {
     var headerTop: CGFloat { max(58, fullHeight * 0.133 - topInset) }
     var normalBodyTop: CGFloat { max(54, 82 - topInset) + (settings.topPadding ?? 0) }
     var bodyBottom: CGFloat { max(normalBodyTop + font.lineHeight + 8, height - footerSpace - (settings.bottomPadding ?? 0)) }
-    var numberFont: UIFont { ReaderChapterTypography.numberFont }
-    var titleFont: UIFont { ReaderChapterTypography.titleFont }
+    var numberFont: UIFont { editorialFaces.font(.display, size: 26) }
+    var titleFont: UIFont { editorialFaces.font(.display, size: 32) }
+    var runningTitleFont: UIFont { editorialFaces.font(.runningTitle, size: 14) }
     var font: UIFont { settings.font(size: settings.size) }
 
     func bodyTop(for chapter: Chapter, opening: Bool) -> CGFloat {
@@ -54,8 +56,6 @@ struct PageGeometry: Hashable, Sendable {
 /// Chapter display typography is independent from every body-text setting, including imported faces.
 enum ReaderChapterTypography {
     static let titleLineSpacing: CGFloat = 5
-    static let numberFont = font(ofSize: 26)
-    static let titleFont = font(ofSize: 32)
 
     static var titleParagraph: NSParagraphStyle {
         let style = NSMutableParagraphStyle()
@@ -64,16 +64,6 @@ enum ReaderChapterTypography {
         return style
     }
 
-    private static func font(ofSize size: CGFloat) -> UIFont {
-        // Songti provides an actual CJK serif face (important even if a title is entirely Chinese).
-        if let songti = UIFont(name: "STSongti-SC-Bold", size: size) { return songti }
-        let systemBold = UIFont.systemFont(ofSize: size, weight: .bold)
-        if let serif = systemBold.fontDescriptor.withDesign(.serif) {
-            let bold = serif.withSymbolicTraits(serif.symbolicTraits.union(.traitBold)) ?? serif
-            return UIFont(descriptor: bold, size: size)
-        }
-        return UIFont(name: "Georgia-Bold", size: size) ?? systemBold
-    }
 }
 
 // The source is an immutable NSString bridged from the canonical book text.
