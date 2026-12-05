@@ -424,7 +424,7 @@ struct Pagination: @unchecked Sendable {
     }
 
     func attributedPage(_ index: Int, marks: [ReadingMark], paper: ReadingSettings.Paper = .white,
-                        searchMatch: NSRange? = nil) -> NSAttributedString {
+                        searchMatch: NSRange? = nil, selectedRange: NSRange? = nil) -> NSAttributedString {
         let range = pages[index]
         let result = Self.slice(text, source: plainText, in: range, geometry: geometry)
         result.addAttribute(.foregroundColor, value: paper.ink, range: NSRange(location: 0, length: result.length))
@@ -438,6 +438,9 @@ struct Pagination: @unchecked Sendable {
         }
         if let searchMatch, let local = overlap(of: searchMatch.location, end: NSMaxRange(searchMatch), with: range) {
             result.addAttribute(.backgroundColor, value: paper.searchHighlight, range: local)
+        }
+        if let selectedRange, let local = overlap(of: selectedRange.location, end: NSMaxRange(selectedRange), with: range) {
+            result.addAttribute(.backgroundColor, value: paper.ink.withAlphaComponent(0.28), range: local)
         }
         return result
     }
@@ -505,8 +508,15 @@ private final class PageMeasurer {
     }
 }
 
+final class ReadingTextView: UITextView {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if let tap = gestureRecognizer as? UITapGestureRecognizer, tap.numberOfTapsRequired > 1 { return false }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+}
+
 final class ReadingPageView: UIView {
-    let textView = UITextView(usingTextLayoutManager: false)
+    let textView = ReadingTextView(usingTextLayoutManager: false)
 
     init() {
         super.init(frame: .zero)
@@ -544,6 +554,20 @@ final class ReadingPageView: UIView {
         textView.attributedText = text
         textView.layoutIfNeeded()
         return visibleLineEnds(in: textView.layoutManager, container: textView.textContainer, text: text, height: height)
+    }
+
+    func character(at point: CGPoint) -> NSRange? {
+        let layout = textView.layoutManager
+        let container = textView.textContainer
+        layout.ensureLayout(for: container)
+        let glyph = layout.glyphIndex(for: point, in: container)
+        guard glyph < layout.numberOfGlyphs,
+              layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil).insetBy(dx: -4, dy: 0).contains(point)
+        else { return nil }
+        let offset = layout.characterIndexForGlyph(at: glyph)
+        let text = textView.attributedText.string as NSString
+        guard offset < text.length else { return nil }
+        return text.rangeOfComposedCharacterSequence(at: offset)
     }
 }
 
@@ -584,8 +608,12 @@ struct PageText: UIViewRepresentable {
     let paper: ReadingSettings.Paper
     let searchMatch: NSRange?
     let canSplit: Bool
+    let selectingAcrossPages: Bool
+    let selectedRange: NSRange?
     var onMark: (ReadingMark.Kind, NSRange) -> Void
     var onSplit: (Int) -> Void
+    var beginCrossPageSelection: (NSRange) -> Void
+    var selectEndpoint: (NSRange) -> Void
     var selectionChanged: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -593,6 +621,7 @@ struct PageText: UIViewRepresentable {
     func makeUIView(context: Context) -> ReadingPageView {
         let view = ReadingPageView()
         view.textView.delegate = context.coordinator
+        view.addGestureRecognizer(context.coordinator.endpointPress)
         return view
     }
 
@@ -607,15 +636,23 @@ struct PageText: UIViewRepresentable {
         view.setPageSize(size)
         let textView = view.textView
         textView.tintColor = paper.ink
+        if coordinator.endpointPress.isEnabled != selectingAcrossPages {
+            coordinator.endpointPress.isEnabled = selectingAcrossPages
+        }
+        // Keep UITextView's selection interaction installed while the page handles the endpoint press.
+        if textView.isUserInteractionEnabled == selectingAcrossPages {
+            textView.isUserInteractionEnabled = !selectingAcrossPages
+        }
         let sameText = coordinator.didRender && previous.pagination.id == pagination.id && previous.index == index
-        let sameMarks = previous.marks == marks && previous.searchMatch == searchMatch
-        guard !sameText || !sameMarks || previous.paper != paper else { return }
+        let sameDecorations = previous.marks == marks && previous.searchMatch == searchMatch && previous.selectedRange == selectedRange
+        guard !sameText || !sameDecorations || previous.paper != paper else { return }
         coordinator.didRender = true
-        let content = pagination.attributedPage(index, marks: marks, paper: paper, searchMatch: searchMatch)
+        let content = pagination.attributedPage(index, marks: marks, paper: paper, searchMatch: searchMatch,
+                                                selectedRange: selectedRange)
         if textView.attributedText?.isEqual(to: content) != true {
-            let selection = sameText && sameMarks ? textView.selectedRange : NSRange(location: 0, length: 0)
+            let selection = sameText && sameDecorations && !selectingAcrossPages ? textView.selectedRange : NSRange(location: 0, length: 0)
             textView.attributedText = content
-            textView.selectedRange = selection
+            if !selectingAcrossPages { textView.selectedRange = selection }
             textView.setContentOffset(.zero, animated: false)
             textView.layoutManager.ensureLayout(for: textView.textContainer)
         }
@@ -624,7 +661,15 @@ struct PageText: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: PageText
         var didRender = false
+        lazy var endpointPress = UILongPressGestureRecognizer(target: self, action: #selector(longPressEndpoint(_:)))
+
         init(parent: PageText) { self.parent = parent }
+
+        @objc private func longPressEndpoint(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began, let view = gesture.view as? ReadingPageView,
+                  let range = view.character(at: gesture.location(in: view.textView)) else { return }
+            parent.selectEndpoint(range)
+        }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             let selected = textView.selectedRange.length > 0
@@ -647,6 +692,11 @@ struct PageText: UIViewRepresentable {
                           suggestedActions: [UIMenuElement]) -> UIMenu? {
             guard range.length > 0, range.location != NSNotFound else { return nil }
             var actions: [UIMenuElement] = [
+                UIAction(title: "跨页选择") { _ in
+                    self.parent.beginCrossPageSelection(range)
+                    textView.selectedRange = NSRange(location: 0, length: 0)
+                    textView.resignFirstResponder()
+                },
                 UIAction(title: "划线") { _ in
                     self.parent.onMark(.highlight, range)
                     textView.selectedRange = NSRange(location: 0, length: 0)

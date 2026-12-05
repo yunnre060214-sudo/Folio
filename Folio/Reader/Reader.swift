@@ -33,6 +33,7 @@ struct Reader: View {
         let interruptedPage: Int?
         let interruptedVelocity: CGFloat
         var axis: Axis?
+        var selectedEndpoint = false
         var velocity = PageDragVelocity()
 
         init(time: TimeInterval, start: CGFloat, interruptedPage: Int?, interruptedVelocity: CGFloat) {
@@ -101,12 +102,15 @@ struct Reader: View {
     @State private var pageIndex = 0
     @State private var controls = false
     @State private var selection = false
+    @State private var crossPageSelection: CrossPageSelection?
+    @State private var bookmarkPull: CGFloat = 0
     @State private var panel: Panel?
     @State private var markDraft: MarkDraft?
     @State private var chapterEdit: ChapterEdit?
     @State private var chapterName = ""
     @State private var pendingNote: ReadingMark?
     @State private var typographyOpen = false
+    @State private var typographyAdvanced = false
     @State private var typographyDraft = ReadingSettings()
     @State private var typographyPreview: Pagination?
     @State private var importingFont = false
@@ -123,6 +127,7 @@ struct Reader: View {
     private let content: ReadingContent
     private var source: NSString { content.source }
     private let toolbarHeight: CGFloat = 50
+    private let bookmarkPullThreshold: CGFloat = 64
 
     init(book: Book, content: ReadingContent, cache: PaginationCache, preview: Bool) {
         _book = State(initialValue: book)
@@ -138,7 +143,8 @@ struct Reader: View {
             let settings = activeSettings
             let paper = library.appearance.reading.paper(for: colorScheme)
             let editingTypography = typographyOpen
-            let panelHeight = min(218, proxy.size.height * 0.31)
+            let screenHeight = proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
+            let panelHeight = typographyAdvanced ? screenHeight * 7 / 20 : min(218, proxy.size.height * 0.31)
             let geometry = PageGeometry(width: proxy.size.width, height: proxy.size.height,
                                         topInset: proxy.safeAreaInsets.top, bottomInset: proxy.safeAreaInsets.bottom,
                                         settings: settings, footerSpace: 55)
@@ -153,19 +159,24 @@ struct Reader: View {
                 .overlay(alignment: .top) {
                     if (controls || pagination == nil) && !editingTypography { topBar.transition(.opacity) }
                 }
+                .overlay(alignment: .topTrailing) { bookmarkPullIndicator }
                 .overlay {
                     if pagination == nil { ProgressView().accessibilityLabel("正在排版") }
                 }
                 .overlay(alignment: .bottom) {
-                    if controls || editingTypography {
+                    if crossPageSelection != nil {
+                        crossPageBar
+                    } else if controls || editingTypography {
                         VStack(spacing: 0) {
                             if editingTypography {
                                 typographyPanel(settings)
                                     .frame(height: panelHeight)
-                                    .transition(.opacity)
+                                    .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
                             }
                             bottomBar
                         }
+                    } else if positionBeforeJump != nil {
+                        returnBar(paper: paper)
                     }
                 }
                 .background(FolioColors.paper.ignoresSafeArea())
@@ -268,14 +279,19 @@ struct Reader: View {
             let marks = book.marks.filter { $0.kind != .bookmark && $0.offset < NSMaxRange(range) &&
                 $0.endOffset > range.location }
             let match = searchMatch.flatMap { NSIntersectionRange($0, range).length > 0 ? $0 : nil }
+            let selectingAcrossPages = crossPageSelection != nil
+            let selectedRange = crossPageSelection.map { NSIntersectionRange($0.range, range) }
+                .flatMap { $0.length > 0 ? $0 : nil }
             let showsCaption = !controls
             return ReadingSurfacePage(id: preview ? Int.min : item.id, slot: item.number,
                                       offset: CGFloat(item.number) * geometry.width,
                                       revision: .init(layout: layout.id, pageIndex: index, showsCaption: showsCaption,
-                                                      paper: paper, marks: marks, searchMatch: match),
+                                                      paper: paper, marks: marks, searchMatch: match,
+                                                      selectingAcrossPages: selectingAcrossPages, selectedRange: selectedRange),
                                       interactive: interactive, accessible: accessible,
                                       content: page(layout, index: index, paper: paper, marks: marks, showsCaption: showsCaption,
-                                                    searchMatch: match)
+                                                    searchMatch: match, selectingAcrossPages: selectingAcrossPages,
+                                                    selectedRange: selectedRange)
                                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
         }
         return ReadingTouchSurface(motion: pageMotion, pinned: preview, pages: pages) { input in
@@ -285,12 +301,15 @@ struct Reader: View {
             case .ended: endPagingTouch(input, geometry: geometry, preview: editing)
             case .cancelled:
                 pagingTouch = nil
+                clearBookmarkPull()
                 settleNearCurrentPage(width: geometry.width)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay {
-            if !controls && !editing && !preview, let currentPage { pageFooter(currentPage.layout, index: currentPage.index, paper: paper) }
+            if !controls && !editing && !preview && crossPageSelection == nil, let currentPage {
+                pageFooter(currentPage.layout, index: currentPage.index, paper: paper)
+            }
         }
     }
 
@@ -300,7 +319,8 @@ struct Reader: View {
     }
 
     private func page(_ pagination: Pagination, index: Int, paper: ReadingSettings.Paper,
-                      marks: [ReadingMark], showsCaption: Bool, searchMatch: NSRange?) -> some View {
+                      marks: [ReadingMark], showsCaption: Bool, searchMatch: NSRange?,
+                      selectingAcrossPages: Bool, selectedRange: NSRange?) -> some View {
         let geometry = pagination.geometry
         let chapter = pagination.chapter
         let bodyTop = index == 0 ? pagination.openingTop : pagination.normalTop
@@ -322,6 +342,7 @@ struct Reader: View {
             PageText(pagination: pagination, index: index, marks: marks,
                      size: bodySize, paper: paper, searchMatch: searchMatch,
                      canSplit: book.format != .epub,
+                     selectingAcrossPages: selectingAcrossPages, selectedRange: selectedRange,
                      onMark: { kind, range in
                          makeMark(kind, range: pagination.sourceSelection(on: index, range: range))
                      },
@@ -330,7 +351,20 @@ struct Reader: View {
                          chapterEdit = .split(pagination.sourceSelection(on: index,
                              range: NSRange(location: offset, length: 0)).location)
                      },
-                     selectionChanged: { if isActive() { selection = $0 } })
+                     beginCrossPageSelection: { range in
+                         guard isActive(), navigation == nil, landingPage == nil else { return }
+                         let anchor = pagination.sourceSelection(on: index, range: range)
+                         guard anchor.length > 0 else { return }
+                         selection = false
+                         controls = false
+                         crossPageSelection = CrossPageSelection(anchor: anchor)
+                     },
+                     selectEndpoint: { range in
+                         guard isActive(), navigation == nil, landingPage == nil else { return }
+                         pagingTouch?.selectedEndpoint = true
+                         crossPageSelection?.endpoint = pagination.sourceSelection(on: index, range: range)
+                     },
+                     selectionChanged: { if isActive(), crossPageSelection == nil { selection = $0 } })
                 .frame(width: bodySize.width, height: bodySize.height)
                 .offset(x: geometry.leftMargin, y: bodyTop)
         }
@@ -342,7 +376,9 @@ struct Reader: View {
     private func pageFooter(_ pagination: Pagination, index: Int, paper: ReadingSettings.Paper) -> some View {
         HStack(spacing: 6) {
             let progress = book.progress.formatted(.percent.precision(.fractionLength(0)))
-            Text(progress).accessibilityLabel("全书进度 \(progress)")
+            if positionBeforeJump == nil || bookmarkOnPage == nil {
+                Text(progress).accessibilityLabel("全书进度 \(progress)")
+            }
             if let mark = bookmarkOnPage {
                 Button { deleteMark(mark) } label: {
                     Image(systemName: "bookmark.fill")
@@ -362,8 +398,8 @@ struct Reader: View {
         }
         .font(.system(size: 12).monospacedDigit())
         .foregroundStyle(Color(uiColor: paper.ink))
-        .padding(.leading, pagination.geometry.leftMargin)
-        .padding(.trailing, pagination.geometry.rightMargin)
+        .padding(.leading, positionBeforeJump == nil ? pagination.geometry.leftMargin : 18)
+        .padding(.trailing, positionBeforeJump == nil ? pagination.geometry.rightMargin : 18)
         .frame(height: 44)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
@@ -409,20 +445,26 @@ struct Reader: View {
 
     private var bottomBar: some View {
         HStack(spacing: 0) {
-            dockButton("目录", icon: "list.bullet") { open(.directory) }
-            dockButton("标注", icon: "bookmark") { open(.marks) }
+            Menu {
+                Button { open(.directory) } label: { Label("目录", systemImage: "list.bullet") }
+                Button { open(.marks) } label: { Label("书签与笔记", systemImage: "bookmark") }
+                Button { open(.progress) } label: { Label("阅读进度", systemImage: "percent") }
+            } label: {
+                dockIcon("list.bullet", selected: false)
+            }
+            .accessibilityLabel("导航")
             dockButton("搜索", icon: "magnifyingglass") { open(.search) }
-            dockButton("进度", icon: "percent") { open(.progress) }
-            dockButton("排版", icon: "textformat.size", selected: typographyOpen) {
+            dockButton("大小", icon: "textformat.size", selected: typographyOpen) {
                 if !typographyOpen {
                     if landingPage != nil { finishPendingPage() }
-                    withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) {
+                    withAnimation(typographyAnimation) {
                         typographyDraft = activeSettings
+                        typographyAdvanced = false
                         typographyOpen = true
                         selection = false
                     }
                 } else {
-                    withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) { closeTypography() }
+                    closeTypography()
                 }
             }
             dockButton("设置", icon: "gearshape") { open(.settings) }
@@ -437,17 +479,101 @@ struct Reader: View {
     private func dockButton(_ title: String, icon: String, selected: Bool = false,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(FolioDesign.icon)
-                .frame(width: 44, height: 34)
-                .foregroundStyle(selected ? FolioColors.paper : FolioColors.ink)
-                .background(selected ? FolioColors.ink : Color.clear, in: RoundedRectangle(cornerRadius: FolioDesign.controlRadius))
-                .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
-                .contentShape(Rectangle())
+            dockIcon(icon, selected: selected)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func dockIcon(_ icon: String, selected: Bool) -> some View {
+        Image(systemName: icon)
+            .font(FolioDesign.icon)
+            .frame(width: 44, height: 34)
+            .foregroundStyle(selected ? FolioColors.paper : FolioColors.ink)
+            .background(selected ? FolioColors.ink : Color.clear, in: RoundedRectangle(cornerRadius: FolioDesign.controlRadius))
+            .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
+            .contentShape(Rectangle())
+    }
+
+    private var crossPageBar: some View {
+        HStack(spacing: 0) {
+            Button { turn(-1) } label: { FolioIcon("chevron.left") }
+                .accessibilityLabel("选择上一页")
+                .disabled(pageIndex == 0 && chapterIndex == 0)
+            Group {
+                if crossPageSelection?.endpoint != nil {
+                    Button(action: copyAcrossPages) {
+                        Text("复制所选文字")
+                            .fontWeight(.semibold)
+                            .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
+                            .contentShape(Rectangle())
+                    }
+                } else {
+                    Text("翻页后长按另一端")
+                }
+            }
+            .font(.system(size: 14))
+            .frame(maxWidth: .infinity)
+            Button { turn(1) } label: { FolioIcon("chevron.right") }
+                .accessibilityLabel("选择下一页")
+                .disabled(pagination?.isComplete == true && pageIndex + 1 == pagination?.pages.count &&
+                          chapterIndex + 1 == document.chapters.count)
+            Button { crossPageSelection = nil } label: { FolioIcon("xmark") }
+                .accessibilityLabel("取消跨页选择")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(FolioColors.ink)
+        .padding(.horizontal, 12)
+        .frame(height: toolbarHeight)
+        .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) { Rectangle().fill(FolioColors.rule).frame(height: 1) }
+    }
+
+    private func returnBar(paper: ReadingSettings.Paper) -> some View {
+        HStack(spacing: 0) {
+            Button(action: returnToPreviousPosition) {
+                Label("返回正在读", systemImage: "arrow.uturn.backward")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.leading, 12)
+                    .padding(.trailing, 3)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(navigation?.history == .clear)
+            Button { positionBeforeJump = nil } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("关闭返回按钮")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color(uiColor: paper.ink))
+        .background(Color(uiColor: paper.ink).opacity(0.08), in: Capsule())
+    }
+
+    @ViewBuilder
+    private var bookmarkPullIndicator: some View {
+        if bookmarkPull > 0 {
+            let existing = bookmarkOnPage != nil
+            let ready = bookmarkPull >= bookmarkPullThreshold
+            Label(existing ? "本页已加书签" : (ready ? "松手添加书签" : "下拉添加书签"),
+                  systemImage: existing || ready ? "bookmark.fill" : "bookmark")
+                .font(.system(size: 13, weight: .medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .foregroundStyle(FolioColors.ink)
+                .background(FolioColors.paper, in: Capsule())
+                .overlay { Capsule().strokeBorder(FolioColors.rule) }
+                .opacity(min(1, bookmarkPull / 28))
+                .offset(y: reduceMotion ? 0 : min(bookmarkPull * 0.32, 23) - 8)
+                .padding(.trailing, 18)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .transition(.opacity)
+        }
     }
 
     private var activeSettings: ReadingSettings {
@@ -523,15 +649,18 @@ struct Reader: View {
             return
         }
 
+        let targetPage = next.page(containing: offset)
+        let changedPage = chapterIndex != index || pageIndex != targetPage
         resetPaging()
         displayedRevision = request.documentRevision
         chapterIndex = index
-        pageIndex = next.page(containing: offset)
+        pageIndex = targetPage
         pagination = next
         selection = false
         if let request = request.navigation {
             switch request.history {
-            case .remember: if offset != position { positionBeforeJump = position }
+            case .remember:
+                if changedPage && positionBeforeJump == nil { positionBeforeJump = position }
             case .clear: positionBeforeJump = nil
             case .keep: break
             }
@@ -546,6 +675,9 @@ struct Reader: View {
         return ReaderTypographyPanel(
             settings: settings,
             draft: $typographyDraft,
+            advanced: Binding(get: { typographyAdvanced }, set: { value in
+                withAnimation(typographyAnimation) { typographyAdvanced = value }
+            }),
             bookOnly: Binding(get: { bookOnly }, set: { local in
                 saveTypography()
                 library.change(book.id) { $0.typography = local ? activeSettings : nil }
@@ -564,10 +696,12 @@ struct Reader: View {
         if typographyOpen { library.setTypography(typographyDraft, for: book.id) }
     }
 
+    private var typographyAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.23) }
+
     private func closeTypography() {
         ReadingTrace.signposter.emitEvent("Typography Panel Closed")
         saveTypography()
-        typographyOpen = false
+        withAnimation(typographyAnimation) { typographyOpen = false }
     }
 
     private func open(_ target: Panel) {
@@ -610,7 +744,7 @@ struct Reader: View {
             }
         case .progress:
             ProgressPanel(document: document, progress: ReadingProgress(source: source), currentOffset: position,
-                          canReturn: positionBeforeJump != nil, jump: jump, returnToPosition: returnToPreviousPosition)
+                          jump: jump)
         case .settings:
             SettingsPanel()
         }
@@ -621,9 +755,10 @@ struct Reader: View {
         let start = pagination.absoluteStart(of: pageIndex)
         let end: Int
         if pageIndex + 1 < pagination.pages.count { end = pagination.absoluteStart(of: pageIndex + 1) }
+        else if !pagination.isComplete { end = NSMaxRange(pagination.sourceRange(of: pageIndex)) }
         else if chapterIndex + 1 < document.chapters.count { end = document.chapters[chapterIndex + 1].start }
         else { end = source.length }
-        return book.marks.first { $0.kind == .bookmark && $0.offset >= start && $0.offset < end }
+        return book.marks.first { $0.kind == .bookmark && $0.offset >= start && $0.offset < max(start + 1, end) }
     }
 
     private func adjacent(to page: PageLocation, direction: Int) -> PageLocation? {
@@ -719,7 +854,7 @@ struct Reader: View {
                                       interruptedVelocity: velocity)
             landingPage = nil
         }
-        guard let touch = pagingTouch else { return }
+        guard let touch = pagingTouch, !touch.selectedEndpoint else { return }
         let x = value.translation.width
         let y = value.translation.height
         for sample in value.history { touch.velocity.record(-sample.horizontalTranslation, at: sample.time) }
@@ -730,6 +865,9 @@ struct Reader: View {
                 ReadingTrace.signposter.emitEvent("Horizontal Drag Recognized")
             }
             else if abs(y) >= 9, abs(y) >= abs(x) { touch.axis = .vertical }
+        }
+        if value.phase == .moved, touch.axis == .vertical, canPullBookmark(touch, width: geometry.width) {
+            bookmarkPull = min(100, max(0, y))
         }
         guard value.phase != .ended, !preview, !selection, touch.axis == .horizontal,
               slidesWithFinger, currentPage != nil, geometry.width > 0 else { return }
@@ -744,7 +882,18 @@ struct Reader: View {
         updatePagingTouch(value, geometry: geometry, preview: preview)
         guard let touch = pagingTouch else { return }
         pagingTouch = nil
-        guard !selection, geometry.width > 0, geometry.height > 0 else {
+        clearBookmarkPull()
+        guard !selection, !touch.selectedEndpoint, geometry.width > 0, geometry.height > 0 else {
+            settleNearCurrentPage(width: geometry.width)
+            return
+        }
+
+        if touch.axis == .vertical {
+            if value.translation.height >= bookmarkPullThreshold, canPullBookmark(touch, width: geometry.width),
+               addBookmark() {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                UIAccessibility.post(notification: .announcement, argument: "已添加本页书签")
+            }
             settleNearCurrentPage(width: geometry.width)
             return
         }
@@ -783,14 +932,24 @@ struct Reader: View {
         }
         if preview {
             closeTypography()
-            controls = false
+            withAnimation(typographyAnimation) { controls = false }
         } else if let direction = tapZone.direction(x: value.location.x / geometry.width,
                                                     y: value.location.y / geometry.height) {
             turn(direction, from: touch.interruptedPage, velocity: touch.interruptedVelocity)
-        } else {
+        } else if crossPageSelection == nil {
             settleNearCurrentPage(width: geometry.width)
             withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) { controls.toggle() }
         }
+    }
+
+    private func canPullBookmark(_ touch: PagingTouch, width: CGFloat) -> Bool {
+        !controls && !typographyOpen && !selection && crossPageSelection == nil && navigation == nil &&
+        currentPage != nil && abs(touch.start - CGFloat(settledPageNumber) * width) < 1
+    }
+
+    private func clearBookmarkPull() {
+        guard bookmarkPull > 0 else { return }
+        withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) { bookmarkPull = 0 }
     }
 
     private func settleNearCurrentPage(width: CGFloat) {
@@ -864,6 +1023,7 @@ struct Reader: View {
 
     private func resetPaging() {
         pageMotion.reset()
+        clearBookmarkPull()
         landingPage = nil
         pagingTouch = nil
         settledPageNumber = 0
@@ -896,6 +1056,7 @@ struct Reader: View {
         ReadingTrace.signposter.emitEvent("Jump Requested")
         panel = nil
         controls = false
+        crossPageSelection = nil
         finishPendingPage()
         navigation = Navigation(target: .position(min(max(0, offset), max(0, source.length - 1))),
                                 history: history, searchMatch: searchMatch)
@@ -959,13 +1120,24 @@ struct Reader: View {
 
     private func toggleBookmark() {
         if let bookmarkOnPage { deleteMark(bookmarkOnPage); return }
-        guard let pagination else { return }
+        addBookmark()
+    }
+
+    @discardableResult
+    private func addBookmark() -> Bool {
+        guard bookmarkOnPage == nil, let pagination else { return false }
         let range = pagination.sourceRange(of: pageIndex)
         let count = min(range.length, 60)
         let local = NSRange(location: range.location, length: count)
         let quote = count > 0 ? source.substring(with: source.rangeOfComposedCharacterSequences(for: local)) :
             pagination.chapter.displayTitle
-        saveMark(ReadingMark(kind: .bookmark, offset: pagination.absoluteStart(of: pageIndex), quote: quote))
+        return saveMark(ReadingMark(kind: .bookmark, offset: pagination.absoluteStart(of: pageIndex), quote: quote))
+    }
+
+    private func copyAcrossPages() {
+        guard let text = crossPageSelection?.text(in: source) else { return }
+        UIPasteboard.general.string = text
+        crossPageSelection = nil
     }
 
     private func makeMark(_ kind: ReadingMark.Kind, range: NSRange) {

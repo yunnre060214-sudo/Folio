@@ -24,6 +24,8 @@ struct ReadingSurfacePage<Content: View> {
         let paper: ReadingSettings.Paper
         let marks: [ReadingMark]
         let searchMatch: NSRange?
+        let selectingAcrossPages: Bool
+        let selectedRange: NSRange?
     }
 
     let id: Int

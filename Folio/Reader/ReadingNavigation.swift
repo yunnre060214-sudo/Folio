@@ -55,6 +55,20 @@ struct ReadingProgress {
     }
 }
 
+struct CrossPageSelection {
+    let anchor: NSRange
+    var endpoint: NSRange?
+
+    var range: NSRange { endpoint.map { NSUnionRange(anchor, $0) } ?? anchor }
+
+    func text(in source: NSString) -> String? {
+        let range = range
+        guard endpoint != nil, range.location >= 0, range.location <= source.length,
+              range.length <= source.length - range.location else { return nil }
+        return source.substring(with: range)
+    }
+}
+
 struct ReadingNavigationControls: View {
     @AppStorage("folio.pageTurnStyle") private var style = PageTurnStyle.defaultStyle
     @AppStorage("folio.pageTapZone") private var tapZone = PageTapZone.edges

@@ -2,6 +2,20 @@ import XCTest
 @testable import Folio
 
 final class ReadingNavigationTests: XCTestCase {
+    func testCrossPageCopyKeepsCanonicalTextInBothDirections() throws {
+        let text = "第1章 窗\r\n甲👩🏽‍🚀与乙。\r\n\r\n第2章 桥\r\n丙e\u{301}与丁。"
+        let source = text as NSString
+        let first = source.range(of: "👩🏽‍🚀")
+        let last = source.range(of: "e\u{301}")
+        var forward = CrossPageSelection(anchor: first)
+        XCTAssertNil(forward.text(in: source))
+        forward.endpoint = last
+        let backward = CrossPageSelection(anchor: last, endpoint: first)
+        let expected = "👩🏽‍🚀与乙。\r\n\r\n第2章 桥\r\n丙e\u{301}"
+        XCTAssertEqual(try XCTUnwrap(forward.text(in: source)), expected)
+        XCTAssertEqual(try XCTUnwrap(backward.text(in: source)), expected)
+    }
+
     func testDirectorySearchKeepsOriginalIndicesAndMatchesMixedText() {
         let chapters = (1...2_000).map { number in
             Chapter(start: number * 100, bodyStart: number * 100 + 10, number: "第\(number)章",

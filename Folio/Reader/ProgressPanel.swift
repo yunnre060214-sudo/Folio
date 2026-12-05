@@ -4,21 +4,16 @@ struct ProgressPanel: View {
     let document: BookDocument
     let progress: ReadingProgress
     let currentOffset: Int
-    let canReturn: Bool
     let jump: (Int) -> Void
-    let returnToPosition: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var fraction: Double
 
-    init(document: BookDocument, progress: ReadingProgress, currentOffset: Int, canReturn: Bool,
-         jump: @escaping (Int) -> Void, returnToPosition: @escaping () -> Void) {
+    init(document: BookDocument, progress: ReadingProgress, currentOffset: Int, jump: @escaping (Int) -> Void) {
         self.document = document
         self.progress = progress
         self.currentOffset = currentOffset
-        self.canReturn = canReturn
         self.jump = jump
-        self.returnToPosition = returnToPosition
         _fraction = State(initialValue: progress.fraction(for: currentOffset))
     }
 
@@ -39,21 +34,15 @@ struct ProgressPanel: View {
                     Slider(value: $fraction, in: 0...1)
                         .accessibilityLabel("全书进度")
                         .accessibilityValue(percent)
-                    VStack(spacing: 8) {
-                        Button { jump(target) } label: {
-                            Text("跳转到此处")
-                                .font(.body.weight(.semibold))
-                                .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
-                                .foregroundStyle(FolioColors.paper)
-                                .background(FolioColors.ink, in: RoundedRectangle(cornerRadius: FolioDesign.controlRadius))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(target == progress.aligned(currentOffset))
-                        if canReturn {
-                            Button("返回跳转前的位置", action: returnToPosition)
-                                .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
-                        }
+                    Button { jump(target) } label: {
+                        Text("跳转到此处")
+                            .font(.body.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
+                            .foregroundStyle(FolioColors.paper)
+                            .background(FolioColors.ink, in: RoundedRectangle(cornerRadius: FolioDesign.controlRadius))
                     }
+                    .buttonStyle(.plain)
+                    .disabled(target == progress.aligned(currentOffset))
                 }
                 .padding(FolioDesign.inset)
             }

@@ -3,6 +3,7 @@ import SwiftUI
 struct ReaderTypographyPanel: View {
     let settings: ReadingSettings
     @Binding var draft: ReadingSettings
+    @Binding var advanced: Bool
     @Binding var bookOnly: Bool
     let readingAppearance: AppearanceSettings.Reading
     let setReadingAppearance: (AppearanceSettings.Reading) -> Void
@@ -10,7 +11,6 @@ struct ReaderTypographyPanel: View {
     let importFont: () -> Void
     let manageFonts: () -> Void
     let commit: () -> Void
-    @State private var advanced = false
 
     var body: some View {
         ScrollView {
@@ -35,8 +35,11 @@ struct ReaderTypographyPanel: View {
                     .accessibilityLabel(advanced ? "显示常用排版" : "显示更多排版")
                 }
                 .toggleStyle(ReadingSwitchStyle())
-                if advanced { advancedControls }
-                else { commonControls }
+                Group {
+                    if advanced { advancedControls }
+                    else { commonControls }
+                }
+                .transition(.opacity)
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 9)
