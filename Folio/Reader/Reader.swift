@@ -60,6 +60,7 @@ struct Reader: View {
         let geometry: PageGeometry
         let editing: Bool
         let navigation: Navigation?
+        let attempt: Int
         let documentRevision: Int
         let active: Bool
     }
@@ -133,6 +134,8 @@ struct Reader: View {
     @State private var landingPage: PositionedPage?
     @State private var pagingTouch: PagingTouch?
     @State private var navigation: Navigation?
+    @State private var failedLayout: LayoutRequest?
+    @State private var layoutAttempt = 0
     @State private var documentRevision = 0
     @State private var displayedRevision = 0
     @State private var constrainedPower = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -167,7 +170,7 @@ struct Reader: View {
                                         topInset: proxy.safeAreaInsets.top, bottomInset: proxy.safeAreaInsets.bottom,
                                         settings: settings, footerSpace: 55, editorialFaces: library.editorialFaces)
             let layout = LayoutRequest(geometry: geometry, editing: editingTypography, navigation: navigation,
-                                       documentRevision: documentRevision, active: scenePhase == .active)
+                                       attempt: layoutAttempt, documentRevision: documentRevision, active: scenePhase == .active)
             let preload = preloadRequest(geometry: geometry, editing: editingTypography)
             let chapterExposure = settledChapterExposure(geometry: geometry)
 
@@ -180,10 +183,12 @@ struct Reader: View {
                 }
                 .overlay(alignment: .topTrailing) { bookmarkPullIndicator }
                 .overlay {
-                    if pagination == nil { ProgressView().accessibilityLabel("正在排版") }
+                    if pagination == nil && failedLayout == nil { ProgressView().accessibilityLabel("正在排版") }
                 }
                 .overlay(alignment: .bottom) {
-                    if crossPageSelection != nil {
+                    if let failedLayout, !editingTypography {
+                        layoutRetryBar(failedLayout)
+                    } else if crossPageSelection != nil {
                         crossPageBar
                     } else if editingTypography {
                         typographyPanel
@@ -532,6 +537,26 @@ struct Reader: View {
         .accessibilityLabel(icon.title)
     }
 
+    private func layoutRetryBar(_ failed: LayoutRequest) -> some View {
+        HStack(spacing: 12) {
+            Text("本页未能排版").font(.footnote)
+            Spacer()
+            Button("返回书架") { dismiss() }
+            Button("重试") {
+                self.failedLayout = nil
+                navigation = failed.navigation
+                layoutAttempt += 1
+            }
+        }
+        .font(.callout.weight(.medium))
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .frame(height: toolbarHeight)
+        .foregroundStyle(FolioColors.ink)
+        .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) { ReaderChromeRule() }
+    }
+
     private var crossPageBar: some View {
         HStack(spacing: 0) {
             Button { turn(-1) } label: { FolioIcon("chevron.left") }
@@ -622,6 +647,11 @@ struct Reader: View {
     private func updateLayout(_ request: LayoutRequest) async {
         let geometry = request.geometry
         guard !Task.isCancelled, request.active, geometry.width > 100, geometry.height > 200 else { return }
+        if let failure = failedLayout {
+            if request.navigation == nil, failure.attempt == request.attempt,
+               failure.documentRevision == request.documentRevision, failure.geometry == geometry { return }
+            failedLayout = nil
+        }
         let sameLayout = pagination?.geometry == geometry && displayedRevision == request.documentRevision
         if sameLayout && request.navigation == nil {
             typographyPreview = nil
@@ -675,9 +705,17 @@ struct Reader: View {
         let next: Pagination?
         if sameLayout, chapterIndex == index, let pagination, pagination.covers(goal) { next = pagination }
         else { next = await prepareChapter(index, geometry: geometry, priority: .userInitiated, goal: goal) }
-        guard let next, !Task.isCancelled, navigation == request.navigation,
+        guard !Task.isCancelled, navigation == request.navigation, request.attempt == layoutAttempt,
               !typographyOpen, activeSettings == geometry.settings, scenePhase == .active,
               documentRevision == request.documentRevision else { return }
+        guard let next else {
+            // Never strand the reader behind a spinner after an independently cancelled
+            // worker or a failed layout. Retry must replay the original destination.
+            failedLayout = request
+            navigation = nil
+            resetPaging()
+            return
+        }
         typographyPreview = nil
         navigation = nil
         if sameLayout, case .turn(_, let page, let direction, let slot) = request.navigation?.target {
@@ -1136,6 +1174,7 @@ struct Reader: View {
             self.searchMatch = nil
         }
         persist(target.id)
+        failedLayout = nil
         shedSpeculation = false
         selection = false
         if turnHaptics && feedback { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
@@ -1333,7 +1372,7 @@ struct Reader: View {
     }
 }
 
-/// Only slow foreground transitions earn a status; the current page stays readable and tappable.
+/// Only slow foreground transitions earn a status; preserve the previously readable page.
 private struct ReaderLayoutWait: View {
     @State private var visible = false
     var body: some View {

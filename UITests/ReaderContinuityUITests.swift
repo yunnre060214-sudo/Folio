@@ -2,6 +2,29 @@ import XCTest
 
 final class ReaderContinuityUITests: XCTestCase {
     @MainActor
+    func testColdLayoutFailureOffersRetryAndReachesOriginalChapter() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-folio-test-reader", "-folio-test-chapter-history", "-folio-test-layout-retry",
+                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let book = app.buttons["排版测试用书"]
+        XCTAssertTrue(book.waitForExistence(timeout: 12))
+        book.tap()
+        let retry = app.buttons["重试"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["返回书架"].exists)
+        retry.tap()
+        XCTAssertTrue(app.staticTexts["reader.progress"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["本机打开的当前章"].exists)
+        XCTAssertFalse(retry.exists)
+        #else
+        throw XCTSkip("The isolated failure fixture runs only in a simulator.")
+        #endif
+    }
+
+    @MainActor
     func testTemporaryChapterJumpKeepsFooterAndReturnsToOriginalLocationAfterRelaunch() throws {
         #if targetEnvironment(simulator)
         continueAfterFailure = false
@@ -36,12 +59,9 @@ final class ReaderContinuityUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        // Cold launch may be restored straight into the book; either route uses disk state.
-        if !undo.waitForExistence(timeout: 4) {
-            XCTAssertTrue(book.waitForExistence(timeout: 8))
-            book.tap()
-        }
-        XCTAssertTrue(undo.waitForExistence(timeout: 8))
+        // The session suite persists the active book as well as the isolated disk fixture.
+        // Wait for the actual end of cold restore, not an intermediate shelf presentation.
+        XCTAssertTrue(undo.waitForExistence(timeout: 18))
         XCTAssertEqual(progress.label, destination)
         XCTAssertTrue(app.buttons["reader.pageBookmark"].exists)
         undo.tap()
