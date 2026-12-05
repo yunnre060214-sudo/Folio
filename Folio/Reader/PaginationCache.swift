@@ -25,9 +25,11 @@ final class PaginationCache {
     private(set) var generation = 0
 
     #if DEBUG && targetEnvironment(simulator)
-    // Only the isolated UI fixture can force one cold preparation to fail.
-    private var failNextTestLayout = ProcessInfo.processInfo.arguments.contains("-folio-test-reader") &&
+    // Test a persistent cold read error, not an accidentally cancelled invocation
+    // during push animation. Only the isolated fixture can activate this.
+    private var blockedTestLayout = ProcessInfo.processInfo.arguments.contains("-folio-test-reader") &&
         ProcessInfo.processInfo.arguments.contains("-folio-test-layout-retry")
+    func unblockTestLayout() { blockedTestLayout = false }
     #endif
 
     func layout(at chapter: Int, geometry: PageGeometry) -> Pagination? {
@@ -50,10 +52,7 @@ final class PaginationCache {
     func prepare(at chapter: Int, geometry: PageGeometry, priority: TaskPriority, goal: Pagination.Goal = .complete,
                  input: @escaping @Sendable () -> PaginationInput) async -> Pagination? {
         #if DEBUG && targetEnvironment(simulator)
-        if failNextTestLayout && priority == .userInitiated {
-            failNextTestLayout = false
-            return nil
-        }
+        if blockedTestLayout && priority == .userInitiated { return nil }
         #endif
         let key = Key(chapter: chapter, geometry: geometry)
         while !Task.isCancelled {

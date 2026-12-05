@@ -70,10 +70,15 @@ final class ShelfContinuityUITests: XCTestCase {
         XCTAssertTrue(waitForHittable(first))
         for _ in 0..<2 { app.swipeUp(velocity: .slow) }
         XCTAssertFalse(first.isHittable)
+        let viewport = app.scrollViews.firstMatch.frame
         let onscreen = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shelf.book.fixture-"))
             .allElementsBoundByIndex.filter {
-                $0.isHittable && app.frame.contains($0.frame)
-            }.sorted { $0.frame.midY < $1.frame.midY }
+                $0.isHittable && viewport.insetBy(dx: -0.5, dy: -0.5).contains($0.frame)
+            }.sorted {
+                // The fixture's initial recent sort is fixture-0, fixture-1, …; do not
+                // leave tie-breaking between cells of the same visual row to XCTest.
+                index(of: $0) < index(of: $1)
+            }
         XCTAssertGreaterThanOrEqual(onscreen.count, 2)
         let neighborID = onscreen[0].identifier
         let openedID = onscreen[1].identifier
@@ -89,6 +94,11 @@ final class ShelfContinuityUITests: XCTestCase {
         XCTAssertTrue(waitForHittable(app.buttons[neighborID]))
         locate.tap()
         XCTAssertTrue(waitForHittable(app.buttons[openedID]))
+    }
+
+    @MainActor
+    private func index(of book: XCUIElement) -> Int {
+        Int(book.identifier.split(separator: "-").last ?? "") ?? Int.max
     }
 
     @MainActor

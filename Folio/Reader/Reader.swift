@@ -542,11 +542,16 @@ struct Reader: View {
             Text("本页未能排版").font(.footnote)
             Spacer()
             Button("返回书架") { dismiss() }
+                .accessibilityIdentifier("reader.layout.back")
             Button("重试") {
+                #if DEBUG && targetEnvironment(simulator)
+                paginationCache.unblockTestLayout()
+                #endif
                 self.failedLayout = nil
                 navigation = failed.navigation
                 layoutAttempt += 1
             }
+            .accessibilityIdentifier("reader.layout.retry")
         }
         .font(.callout.weight(.medium))
         .buttonStyle(.plain)
@@ -648,8 +653,12 @@ struct Reader: View {
         let geometry = request.geometry
         guard !Task.isCancelled, request.active, geometry.width > 100, geometry.height > 200 else { return }
         if let failure = failedLayout {
-            if request.navigation == nil, failure.attempt == request.attempt,
-               failure.documentRevision == request.documentRevision, failure.geometry == geometry { return }
+            if request.navigation == nil, !request.editing, failure.attempt == request.attempt,
+               failure.documentRevision == request.documentRevision {
+                // An initial error should stay visible through changing safe-area geometry
+                // or a background/foreground cycle until the user asks to try again.
+                if pagination == nil || failure.geometry == geometry { return }
+            }
             failedLayout = nil
         }
         let sameLayout = pagination?.geometry == geometry && displayedRevision == request.documentRevision
@@ -1113,7 +1122,10 @@ struct Reader: View {
         let last = movingPages.last?.number ?? page.number
         let required = max(first, min(visible, page.number))...min(last, max(visible + 1, page.number))
         landingPage = page
-        pageMotion.settle(at: target, velocity: velocity, requiring: required) { finishLanding(on: page, width: width) }
+        let motionLimits = (CGFloat(required.lowerBound) * width)...(CGFloat(required.upperBound) * width)
+        pageMotion.settle(at: target, velocity: velocity, requiring: required, limits: motionLimits) {
+            finishLanding(on: page, width: width)
+        }
     }
 
     private func turn(_ direction: Int, from reference: Int? = nil, velocity: CGFloat? = nil) {

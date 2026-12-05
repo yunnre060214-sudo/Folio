@@ -13,16 +13,32 @@ struct PageSpring {
     private let initialVelocity: CGFloat
     private let frequency: CGFloat
 
-    init(from sample: PageMotionSample, to target: CGFloat) {
+    init(from sample: PageMotionSample, to target: CGFloat, limits: ClosedRange<CGFloat>? = nil) {
         self.target = target
         displacement = sample.position - target
-        // The finger may have reversed directions just before a commit. Preserve its speed
-        // only when it agrees with the landing direction, so the release never reveals an
-        // unmounted slot or overscrolls a true book edge.
-        let towardTarget = sample.velocity * (displacement > 0 ? -1 : 1)
-        initialVelocity = displacement != 0 && towardTarget > 0 ? sample.velocity : 0
-        // Very fast releases near the target need a faster response to avoid overshoot.
-        frequency = displacement == 0 ? 31 : max(31, abs(initialVelocity / displacement))
+        let springFrequency: CGFloat = 31
+        guard displacement != 0 else {
+            initialVelocity = 0
+            frequency = springFrequency
+            return
+        }
+        let direction: CGFloat = displacement > 0 ? -1 : 1
+        let towardTarget = sample.velocity * direction
+        if towardTarget >= 0 {
+            initialVelocity = sample.velocity
+            // Match the release speed without crossing the destination.
+            frequency = max(springFrequency, towardTarget / abs(displacement))
+        } else {
+            frequency = springFrequency
+            if let limits {
+                // For a reversal, the maximum excursion away from the target is bounded by
+                // |v|/(e * frequency). Keep full momentum when there's room in mounted pages.
+                let room = direction > 0 ? sample.position - limits.lowerBound : limits.upperBound - sample.position
+                initialVelocity = -direction * min(-towardTarget, max(0, room) * exp(CGFloat(1)) * springFrequency)
+            } else {
+                initialVelocity = sample.velocity
+            }
+        }
     }
 
     func sample(at elapsed: TimeInterval) -> PageMotionSample {
@@ -101,6 +117,7 @@ final class HorizontalPageMotion {
         let target: CGFloat
         let velocity: CGFloat
         let required: ClosedRange<Int>
+        let limits: ClosedRange<CGFloat>?
         let completion: () -> Void
     }
 
@@ -179,9 +196,9 @@ final class HorizontalPageMotion {
     }
 
     func settle(at target: CGFloat, velocity: CGFloat, requiring slots: ClosedRange<Int>,
-                completion: @escaping () -> Void) {
+                limits: ClosedRange<CGFloat>? = nil, completion: @escaping () -> Void) {
         stop()
-        let landing = Landing(target: target, velocity: velocity, required: slots, completion: completion)
+        let landing = Landing(target: target, velocity: velocity, required: slots, limits: limits, completion: completion)
         if slots.allSatisfy(mounted.contains) {
             start(landing)
         } else {
@@ -198,7 +215,9 @@ final class HorizontalPageMotion {
             landing.completion()
             return
         }
-        let spring = PageSpring(from: PageMotionSample(position: position, velocity: landing.velocity), to: landing.target)
+        let travel = min(position, landing.target)...max(position, landing.target)
+        let spring = PageSpring(from: PageMotionSample(position: position, velocity: landing.velocity),
+                                to: landing.target, limits: landing.limits ?? travel)
         velocity = spring.sample(at: 0).velocity
         running = (spring, CACurrentMediaTime(), landing.completion)
         trace = ReadingTrace.signposter.beginInterval("Horizontal Page Settle")

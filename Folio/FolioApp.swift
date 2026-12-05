@@ -73,6 +73,7 @@ struct Shelf: View {
     @State private var openingBook = false
     @State private var openTask: Task<Void, Never>?
     @State private var shelfPosition: String?
+    @State private var visibleShelfAnchor: String?
     @State private var returnLocation: ShelfReturnLocation?
     @State private var pendingShelfRestore: ShelfReturnLocation?
     @State private var lastReadBookID: String?
@@ -85,6 +86,13 @@ struct Shelf: View {
     private struct ShelfExport: Identifiable {
         let url: URL
         var id: URL { url }
+    }
+
+    private struct VisibleShelfBooks: PreferenceKey {
+        static let defaultValue: Set<String> = []
+        static func reduce(value: inout Set<String>, nextValue: () -> Set<String>) {
+            value.formUnion(nextValue())
+        }
     }
 
     private let types: [UTType] = [.plainText, .epub, .zip, UTType(filenameExtension: "md") ?? .text,
@@ -345,6 +353,11 @@ struct Shelf: View {
             .scrollDismissesKeyboard(.interactively)
             .contentMargins(.horizontal, FolioDesign.inset, for: .scrollContent)
             .contentMargins(.bottom, 20, for: .scrollContent)
+            .onPreferenceChange(VisibleShelfBooks.self) { visible in
+                // A grid's reported scroll-position ID may be any member of the top row.
+                // Capture its leading fully visible book before a sort change can reflow the row.
+                visibleShelfAnchor = books.first(where: { visible.contains($0.id) })?.id
+            }
             .task(id: pendingShelfRestore) {
                 guard let restore = pendingShelfRestore, readingPath.isEmpty else { return }
                 await Task.yield()
@@ -353,10 +366,7 @@ struct Shelf: View {
                 guard let id = restore.target(in: books) else { return }
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    shelfPosition = id
-                    proxy.scrollTo(id, anchor: .top)
-                }
+                withTransaction(transaction) { proxy.scrollTo(id, anchor: .top) }
                 // Avoid having VoiceOver scroll away from the restored viewport.
                 if id == restore.openedBookID { focusedBookID = id }
             }
@@ -398,11 +408,21 @@ struct Shelf: View {
             .accessibilityAction(named: Text("书籍操作")) { showBookActions(book) }
             .accessibilityFocused($focusedBookID, equals: book.id)
             .accessibilityIdentifier("shelf.book.\(book.id)")
+            .background {
+                GeometryReader { geometry in
+                    let bounds = geometry.bounds(of: .scrollView)
+                    let visible = bounds.map { $0.minY <= 0.5 && $0.maxY >= geometry.size.height - 0.5 } ?? false
+                    Color.clear.preference(key: VisibleShelfBooks.self, value: visible ? [book.id] : [])
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
     }
 
     private func openFromShelf(_ book: Book) {
+        let anchor = visibleShelfAnchor ?? shelfPosition
         searchFocused = false
-        open(book)
+        open(book, shelfAnchor: anchor)
     }
 
     private func showBookActions(_ item: Book) {
@@ -434,7 +454,7 @@ struct Shelf: View {
         options(title: "书籍操作", detail: book.title, choices: choices)
     }
 
-    private func open(_ book: Book, preview: Bool = false) {
+    private func open(_ book: Book, preview: Bool = false, shelfAnchor: String? = nil) {
         guard readingPath.isEmpty, importRequest == nil, pendingImportFiles.isEmpty else { return }
         ReadingTrace.signposter.emitEvent("Open Book Requested")
         openTask?.cancel()
@@ -450,7 +470,8 @@ struct Shelf: View {
                 let reading = try await library.readingContent(book.id)
                 guard !Task.isCancelled, let current = library.book(book.id) else { return }
                 guard !reading.content.document.chapters.isEmpty else { throw ImportError.empty }
-                returnLocation = ShelfReturnLocation(anchorID: shelfPosition, openedBookID: current.id)
+                returnLocation = ShelfReturnLocation(anchorID: shelfAnchor ?? visibleShelfAnchor ?? shelfPosition,
+                                                    openedBookID: current.id)
                 lastReadBookID = current.id
                 activeBook = current.id
                 library.recordReading(current.id, opened: .now)

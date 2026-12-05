@@ -45,7 +45,9 @@ final class HorizontalPagingTests: XCTestCase {
                                                 (CGFloat(21), CGFloat(0), CGFloat(2_400)),
                                                 (CGFloat(399.75), CGFloat(400), CGFloat(2_400)),
                                                 (CGFloat(300), CGFloat(0), CGFloat(-2_400))] {
-            let spring = PageSpring(from: PageMotionSample(position: start, velocity: initialVelocity), to: target)
+            let travel = min(start, target)...max(start, target)
+            let spring = PageSpring(from: PageMotionSample(position: start, velocity: initialVelocity),
+                                    to: target, limits: travel)
             var previous = start
             for frame in 0...60 {
                 let sample = spring.sample(at: Double(frame) / 120)
@@ -55,6 +57,24 @@ final class HorizontalPagingTests: XCTestCase {
                 previous = sample.position
             }
             XCTAssertEqual(previous, target, accuracy: 0.001)
+        }
+    }
+
+    func testReversalRetainsMomentumOnlyWhileMountedTravelAllowsIt() {
+        let roomy = PageSpring(from: PageMotionSample(position: 200, velocity: 2_400), to: 0, limits: 0...400)
+        XCTAssertEqual(roomy.sample(at: 0).velocity, 2_400)
+        XCTAssertGreaterThan(roomy.sample(at: 0.012).position, 200)
+        for (start, destination, release, edge) in [(CGFloat(398), CGFloat(0), CGFloat(9_000), CGFloat(400)),
+                                                     (CGFloat(2), CGFloat(400), CGFloat(-9_000), CGFloat(0))] {
+            let spring = PageSpring(from: PageMotionSample(position: start, velocity: release),
+                                    to: destination, limits: 0...400)
+            XCTAssertGreaterThan(abs(spring.sample(at: 0).velocity), 0)
+            XCTAssertLessThan(abs(spring.sample(at: 0).velocity), abs(release))
+            for frame in 0...120 {
+                let position = spring.sample(at: Double(frame) / 240).position
+                XCTAssertGreaterThanOrEqual(position, min(destination, edge))
+                XCTAssertLessThanOrEqual(position, max(destination, edge))
+            }
         }
     }
 

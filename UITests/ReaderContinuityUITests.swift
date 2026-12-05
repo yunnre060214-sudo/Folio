@@ -12,12 +12,14 @@ final class ReaderContinuityUITests: XCTestCase {
         let book = app.buttons["排版测试用书"]
         XCTAssertTrue(book.waitForExistence(timeout: 12))
         book.tap()
-        let retry = app.buttons["重试"]
-        XCTAssertTrue(retry.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["返回书架"].exists)
+        let retry = app.buttons["reader.layout.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["reader.layout.back"].exists)
+        XCTAssertFalse(app.staticTexts["reader.progress"].exists, "The fixture must fail before displaying its first page")
         retry.tap()
-        XCTAssertTrue(app.staticTexts["reader.progress"].waitForExistence(timeout: 12))
-        XCTAssertTrue(app.staticTexts["本机打开的当前章"].exists)
+        let progress = app.staticTexts["reader.progress"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["本机打开的当前章"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(retry.exists)
         #else
         throw XCTSkip("The isolated failure fixture runs only in a simulator.")
