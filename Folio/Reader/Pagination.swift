@@ -8,6 +8,7 @@ struct PageGeometry: Hashable, Sendable {
     var bottomInset: CGFloat
     var settings: ReadingSettings
     var footerSpace: CGFloat = 37
+    var displayFonts = FolioDisplayFonts()
 
     var leftMargin: CGFloat { min(settings.leftMargin, width / 5) }
     var rightMargin: CGFloat { min(settings.rightMargin, width / 5) }
@@ -16,8 +17,12 @@ struct PageGeometry: Hashable, Sendable {
     var headerTop: CGFloat { max(58, fullHeight * 0.133 - topInset) }
     var normalBodyTop: CGFloat { max(54, 82 - topInset) + (settings.topPadding ?? 0) }
     var bodyBottom: CGFloat { max(normalBodyTop + font.lineHeight + 8, height - footerSpace - (settings.bottomPadding ?? 0)) }
-    var numberFont: UIFont { ReaderChapterTypography.numberFont }
-    var titleFont: UIFont { ReaderChapterTypography.titleFont }
+    var numberFont: UIFont {
+        displayFonts.chapter.flatMap { UIFont(name: $0, size: 26) } ?? ReaderChapterTypography.numberFont
+    }
+    var titleFont: UIFont {
+        displayFonts.chapter.flatMap { UIFont(name: $0, size: 32) } ?? ReaderChapterTypography.titleFont
+    }
     var font: UIFont { settings.font(size: settings.size) }
 
     func bodyTop(for chapter: Chapter, opening: Bool) -> CGFloat {

@@ -84,6 +84,11 @@ struct Reader: View {
         let documentRevision: Int
     }
 
+    private struct VisibleReadingPage: Equatable {
+        let layoutID: UUID
+        let range: Range<Int>
+    }
+
     private enum ChapterEdit {
         case split(Int), rename(Int), merge(Int)
         var title: String {
@@ -160,10 +165,11 @@ struct Reader: View {
             )
             let geometry = PageGeometry(width: proxy.size.width, height: proxy.size.height,
                                         topInset: proxy.safeAreaInsets.top, bottomInset: proxy.safeAreaInsets.bottom,
-                                        settings: settings, footerSpace: 55)
+                                        settings: settings, footerSpace: 55, displayFonts: .current)
             let layout = LayoutRequest(geometry: geometry, editing: editingTypography, navigation: navigation,
                                        documentRevision: documentRevision, active: scenePhase == .active)
             let preload = preloadRequest(geometry: geometry, editing: editingTypography)
+            let visiblePage = visibleReadingPage(for: geometry)
 
             readingViewport(geometry: geometry, paper: paper, editing: editingTypography)
                 .frame(height: geometry.height)
@@ -191,6 +197,13 @@ struct Reader: View {
                 }
                 .background(Color(uiColor: paper.background).ignoresSafeArea())
                 .task(id: layout) { await updateLayout(layout) }
+                .task(id: visiblePage) {
+                    guard let visiblePage else { return }
+                    do { try await Task.sleep(for: .seconds(3)) }
+                    catch { return }
+                    guard !Task.isCancelled, visibleReadingPage(for: geometry) == visiblePage else { return }
+                    library.recordReadRange(visiblePage.range, for: book.id)
+                }
                 .task(id: preload, priority: .utility) {
                     if let preload { await preloadAdjacentChapters(preload) }
                 }
@@ -331,6 +344,16 @@ struct Reader: View {
         return PageLocation(chapter: chapterIndex, index: pageIndex, layout: pagination)
     }
 
+    private func visibleReadingPage(for geometry: PageGeometry) -> VisibleReadingPage? {
+        guard scenePhase == .active, !controls, !typographyOpen, !selection, crossPageSelection == nil,
+              panel == nil, markDraft == nil, chapterEdit == nil, !importingFont, !managingFonts,
+              navigation == nil, landingPage == nil, pagingTouch == nil, displayedRevision == documentRevision,
+              let page = currentPage, page.layout.geometry == geometry else { return nil }
+        let range = page.layout.sourceRange(of: page.index)
+        guard range.length > 0 else { return nil }
+        return VisibleReadingPage(layoutID: page.layout.id, range: range.location..<NSMaxRange(range))
+    }
+
     private func page(_ pagination: Pagination, index: Int, paper: ReadingSettings.Paper,
                       marks: [ReadingMark], showsCaption: Bool, searchMatch: NSRange?,
                       selectingAcrossPages: Bool, selectedRange: NSRange?) -> some View {
@@ -347,7 +370,7 @@ struct Reader: View {
                     .accessibilityAddTraits(.isHeader)
             } else if showsCaption {
                 Text(chapter.displayTitle)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(Font(geometry.displayFonts.runningHeader))
                     .lineLimit(1)
                     .frame(width: geometry.bodyWidth, alignment: .leading)
                     .offset(x: geometry.leftMargin, y: 16)
@@ -458,6 +481,9 @@ struct Reader: View {
         .padding(.horizontal, 16)
         .frame(height: 52)
         .background(FolioColors.paper)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(FolioColors.rule).frame(height: 1).accessibilityHidden(true)
+        }
     }
 
     private var bottomBar: some View {
@@ -596,7 +622,7 @@ struct Reader: View {
             let input = paginationInput(at: index, previewAt: position)
             if let preview = await Pagination.prepare(input: input, geometry: geometry, priority: .userInitiated),
                !Task.isCancelled, typographyOpen, activeSettings == geometry.settings,
-               documentRevision == request.documentRevision {
+               FolioDisplayFonts.current == geometry.displayFonts, documentRevision == request.documentRevision {
                 typographyPreview = preview
                 ReadingTrace.signposter.emitEvent("Typography Preview Ready")
             }
@@ -628,7 +654,7 @@ struct Reader: View {
         else { next = await prepareChapter(index, geometry: geometry, priority: .userInitiated, goal: goal) }
         guard let next, !Task.isCancelled, navigation == request.navigation,
               !typographyOpen, activeSettings == geometry.settings, scenePhase == .active,
-              documentRevision == request.documentRevision else { return }
+              FolioDisplayFonts.current == geometry.displayFonts, documentRevision == request.documentRevision else { return }
         typographyPreview = nil
         navigation = nil
         if sameLayout, case .turn(_, let page, let direction, let slot) = request.navigation?.target {
@@ -705,6 +731,7 @@ struct Reader: View {
     private func importReadingFont(_ result: Result<URL, Error>) {
         do {
             let face = try library.importFont(result.get())
+            guard !FolioDisplayFonts.isDisplayFace(face.name) else { return }
             var update = activeSettings
             update.fontName = face.name
             typographyDraft = update
@@ -718,7 +745,13 @@ struct Reader: View {
     private func panelContent(_ panel: Panel) -> some View {
         switch panel {
         case .directory:
+            let coverage = library.book(book.id)?.readingCoverage
             DirectoryPanel(chapters: document.chapters, current: chapterIndex, revision: documentRevision, editable: book.format != .epub,
+                           isRead: { index in
+                               guard let coverage else { return false }
+                               let body = document.bodyRange(at: index, in: source)
+                               return coverage.contains(body.location..<NSMaxRange(body))
+                           },
                            rescanText: book.format == .txt ? document.text : nil,
                            go: goToChapter, rename: renameChapter, merge: mergeChapter,
                            update: { chapters in

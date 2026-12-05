@@ -35,4 +35,37 @@ final class ReaderPolishTests: XCTestCase {
         XCTAssertGreaterThan(accessible, visible)
         XCTAssertLessThan(accessible, available)
     }
+
+    func testCoverageMergesPagesButLeavesSkippedTextUnread() throws {
+        var coverage = ReadingCoverage()
+        XCTAssertTrue(coverage.insert(80..<120))
+        XCTAssertTrue(coverage.insert(0..<30))
+        XCTAssertFalse(coverage.contains(0..<120))
+        XCTAssertFalse(coverage.contains(30..<80))
+        XCTAssertTrue(coverage.insert(25..<85))
+        XCTAssertTrue(coverage.contains(0..<120))
+        XCTAssertFalse(coverage.insert(15..<45))
+        XCTAssertFalse(coverage.contains(120..<120))
+        XCTAssertEqual(try JSONDecoder().decode(ReadingCoverage.self, from: JSONEncoder().encode(coverage)), coverage)
+    }
+
+    @MainActor
+    func testLegacyProgressDoesNotBackfillCoverageAndNewCoverageSurvivesCheckpoint() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = Book(id: "fixture", title: "旧书", author: "", format: .txt, length: 150, position: 80)
+        try JSONEncoder().encode([book]).write(to: root.appendingPathComponent("library.json"))
+        let library = Library(root: root)
+        XCTAssertNil(library.book(book.id)?.readingCoverage)
+        library.recordReadRange(80..<120, for: book.id)
+        library.recordReading(book.id, position: 120)
+        await withCheckedContinuation { (didFlush: CheckedContinuation<Void, Never>) in
+            library.flushReadingActivity { didFlush.resume() }
+        }
+        let stored = try XCTUnwrap(Library(root: root).book(book.id))
+        XCTAssertEqual(stored.position, 120)
+        XCTAssertTrue(stored.readingCoverage?.contains(80..<120) == true)
+        XCTAssertFalse(stored.readingCoverage?.contains(0..<120) == true)
+    }
 }

@@ -165,14 +165,10 @@ struct Shelf: View {
 
     private var header: some View {
         HStack(spacing: 4) {
-            Image("ShelfMark")
-                .resizable()
-                .renderingMode(.original)
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: 54, height: 54)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityLabel("Folio")
+            Text("Folio")
+                .font(Font(FolioDisplayFonts.current.wordmark))
+                .lineLimit(1)
+                .frame(minHeight: 54)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("shelf.brand")
             Spacer()

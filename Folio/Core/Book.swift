@@ -143,9 +143,48 @@ struct Book: Identifiable, Codable, Equatable {
     var typography: ReadingSettings?
     var pinned: Bool?
     var sourceDigest: String?
+    var readingCoverage: ReadingCoverage?
 
     var progress: Double {
         min(1, Double(max(position, 0)) / Double(max(length - 1, 1)))
+    }
+}
+
+/// Canonical UTF-16 ranges read on this device, independent of page layout and chapter boundaries.
+struct ReadingCoverage: Codable, Equatable {
+    private var ranges: [Range<Int>] = []
+
+    func contains(_ range: Range<Int>) -> Bool {
+        guard !range.isEmpty else { return false }
+        let index = firstRange(endingAtOrAfter: range.upperBound)
+        return index < ranges.count && ranges[index].lowerBound <= range.lowerBound
+    }
+
+    @discardableResult
+    mutating func insert(_ range: Range<Int>) -> Bool {
+        guard !range.isEmpty, !contains(range) else { return false }
+        let first = firstRange(endingAtOrAfter: range.lowerBound)
+        var last = first
+        var start = range.lowerBound
+        var end = range.upperBound
+        while last < ranges.count, ranges[last].lowerBound <= end {
+            start = min(start, ranges[last].lowerBound)
+            end = max(end, ranges[last].upperBound)
+            last += 1
+        }
+        ranges.replaceSubrange(first..<last, with: [start..<end])
+        return true
+    }
+
+    private func firstRange(endingAtOrAfter offset: Int) -> Int {
+        var first = 0
+        var last = ranges.count
+        while first < last {
+            let middle = first + (last - first) / 2
+            if ranges[middle].upperBound < offset { first = middle + 1 }
+            else { last = middle }
+        }
+        return first
     }
 }
 

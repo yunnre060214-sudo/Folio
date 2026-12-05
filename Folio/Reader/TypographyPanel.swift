@@ -44,11 +44,10 @@ struct ReaderTypographyPanel: View {
                         sizeControl
                         fontMenu
                         if draft.usesSystemTypeface {
-                            Toggle("系统粗体", isOn: immediate(Binding(
+                            typographyToggle("系统粗体", isOn: immediate(Binding(
                                 get: { draft.bodyWeight == .bold },
                                 set: { draft.bodyWeight = $0 ? .bold : .standard }
                             )))
-                            .frame(minHeight: 44)
                         }
                         metric("字距", $draft.letterSpacing, in: ReadingSettings.trackingRange,
                                step: ReadingSettings.trackingStep)
@@ -60,8 +59,7 @@ struct ReaderTypographyPanel: View {
                         choice("正文对齐", [true, false], Binding($draft.justifyText, default: true)) {
                             $0 ? "两端对齐" : "自然对齐"
                         }
-                        Toggle("收起段间单空行", isOn: immediate(Binding($draft.compactBlankLines, default: false)))
-                            .frame(minHeight: 44)
+                        typographyToggle("收起段间单空行", isOn: immediate(Binding($draft.compactBlankLines, default: false)))
                     case .page:
                         metric("左边距", $draft.leftMargin, in: 15...54)
                         metric("右边距", $draft.rightMargin, in: 15...54)
@@ -179,6 +177,13 @@ struct ReaderTypographyPanel: View {
 
     private func formatted(_ number: Double) -> String {
         number.formatted(.number.precision(.fractionLength(0...2)))
+    }
+
+    private func typographyToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(title, isOn: isOn)
+            .toggleStyle(.switch)
+            .padding(.trailing, 8)
+            .frame(minHeight: 44)
     }
 
     private func choice<T: Hashable>(_ title: String, _ values: [T], _ value: Binding<T>,

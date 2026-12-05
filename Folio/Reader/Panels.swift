@@ -127,7 +127,9 @@ private struct DefaultTypographyPage: View {
                 UTType(filenameExtension: "ttf") ?? .font, UTType(filenameExtension: "otf") ?? .font
             ]) { result in
                 do {
-                    draft.fontName = try library.importFont(result.get()).name
+                    let face = try library.importFont(result.get())
+                    guard !FolioDisplayFonts.isDisplayFace(face.name) else { return }
+                    draft.fontName = face.name
                     save()
                 } catch {
                     if (error as NSError).code != NSUserCancelledError { fontError = error.localizedDescription }
@@ -156,6 +158,7 @@ struct DirectoryPanel: View {
     let current: Int
     let revision: Int
     let editable: Bool
+    let isRead: (Int) -> Bool
     let rescanText: String?
     let go: (Int) -> Void
     let rename: (Int) -> Void
@@ -186,16 +189,21 @@ struct DirectoryPanel: View {
         NavigationStack {
             ScrollViewReader { proxy in
                 List(indices, id: \.self) { index in
+                    let read = isRead(index)
                     HStack(spacing: 12) {
                         Button { go(index) } label: {
                             Text(chapters[index].displayTitle)
                                 .fontWeight(index == current ? .semibold : .regular)
-                                .foregroundStyle(FolioColors.ink)
+                                .foregroundStyle(read ? Color(uiColor: .secondaryLabel) : FolioColors.ink)
+                                .lineSpacing(4)
+                                .padding(.vertical, 10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(minHeight: 50, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(index == current ? .isSelected : [])
+                        .accessibilityValue(read ? "已读" : "未读")
                         if editing {
                             Button {
                                 var actions = [FolioChoice(title: "修改标题", icon: "pencil") { rename(index) }]
@@ -207,6 +215,7 @@ struct DirectoryPanel: View {
                             .accessibilityLabel("编辑此章")
                         }
                     }
+                    .listRowInsets(EdgeInsets(top: 3, leading: 22, bottom: 3, trailing: 22))
                     .id(index)
                 }
                 .listStyle(.plain)
