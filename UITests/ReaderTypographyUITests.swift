@@ -56,11 +56,10 @@ final class ReaderTypographyUITests: XCTestCase {
         app.buttons["仅为本书调整"].tap()
         XCTAssertEqual(scope.value as? String, "仅本书")
 
-        let tabs = app.segmentedControls["typography.sections"]
-        tabs.buttons["段落"].tap()
+        app.buttons["段落"].tap()
         XCTAssertTrue(app.sliders["行距"].exists)
         XCTAssertFalse(slider.exists)
-        tabs.buttons["页边距"].tap()
+        app.buttons["页边距"].tap()
         XCTAssertTrue(app.sliders["左边距"].exists)
         let done = app.buttons["typography.done"]
         done.tap()

@@ -13,7 +13,7 @@ struct SettingsGroup<Content: View>: View {
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, 14)
             VStack(spacing: 0) { content }
-                .background(FolioColors.ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+                .background(FolioColors.surface, in: RoundedRectangle(cornerRadius: FolioDesign.controlRadius))
             if let detail {
                 Text(detail)
                     .font(.footnote)

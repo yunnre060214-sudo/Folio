@@ -637,14 +637,15 @@ struct PageText: UIViewRepresentable {
     let size: CGSize
     let paper: ReadingSettings.Paper
     let searchMatch: NSRange?
-    let canSplit: Bool
     let selectingAcrossPages: Bool
     let selectedRange: NSRange?
-    var onMark: (ReadingMark.Kind, NSRange) -> Void
-    var onSplit: (Int) -> Void
-    var beginCrossPageSelection: (NSRange) -> Void
     var selectEndpoint: (NSRange) -> Void
-    var selectionChanged: (Bool) -> Void
+    var selectionChanged: (Selection?) -> Void
+
+    struct Selection {
+        let range: NSRange
+        let clear: () -> Void
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -702,47 +703,29 @@ struct PageText: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            let selected = textView.selectedRange.length > 0
-            DispatchQueue.main.async { self.parent.selectionChanged(selected) }
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                let range = textView.selectedRange
+                guard range.location != NSNotFound, range.length > 0 else {
+                    self.parent.selectionChanged(nil)
+                    return
+                }
+                self.parent.selectionChanged(Selection(range: range) { [weak textView] in
+                    textView?.selectedRange = NSRange(location: 0, length: 0)
+                    textView?.resignFirstResponder()
+                })
+            }
         }
 
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
                       suggestedActions: [UIMenuElement]) -> UIMenu? {
-            menu(for: range, in: textView, suggestedActions: suggestedActions)
+            UIMenu(children: [])
         }
 
         @available(iOS 26.0, *)
         func textView(_ textView: UITextView, editMenuForTextInRanges ranges: [NSValue],
                       suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let range = ranges.first?.rangeValue else { return nil }
-            return menu(for: range, in: textView, suggestedActions: suggestedActions)
-        }
-
-        private func menu(for range: NSRange, in textView: UITextView,
-                          suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard range.length > 0, range.location != NSNotFound else { return nil }
-            var actions: [UIMenuElement] = [
-                UIAction(title: "跨页选择") { _ in
-                    self.parent.beginCrossPageSelection(range)
-                    textView.selectedRange = NSRange(location: 0, length: 0)
-                    textView.resignFirstResponder()
-                },
-                UIAction(title: "划线") { _ in
-                    self.parent.onMark(.highlight, range)
-                    textView.selectedRange = NSRange(location: 0, length: 0)
-                },
-                UIAction(title: "写笔记") { _ in
-                    self.parent.onMark(.note, range)
-                    textView.selectedRange = NSRange(location: 0, length: 0)
-                }
-            ]
-            if parent.canSplit {
-                actions.append(UIAction(title: "在此分章") { _ in
-                    self.parent.onSplit(range.location)
-                    textView.selectedRange = NSRange(location: 0, length: 0)
-                })
-            }
-            return UIMenu(children: actions + suggestedActions)
+            UIMenu(children: [])
         }
     }
 }

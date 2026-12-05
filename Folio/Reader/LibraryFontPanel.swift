@@ -3,6 +3,7 @@ import SwiftUI
 struct ImportedFontsPanel: View {
     @EnvironmentObject private var library: Library
     @Environment(\.folioOptions) private var options
+    @Environment(\.dismiss) private var dismiss
     @State private var deletionError: String?
 
     var body: some View {
@@ -26,12 +27,8 @@ struct ImportedFontsPanel: View {
         .foregroundStyle(FolioColors.ink)
         .scrollContentBackground(.hidden)
         .background(FolioColors.paper)
-        .folioPanelTitle("已导入字体")
-        .alert("字体删除失败", isPresented: Binding(
-            get: { deletionError != nil }, set: { if !$0 { deletionError = nil } }
-        )) {
-            Button("好", role: .cancel) { deletionError = nil }
-        } message: { Text(deletionError ?? "") }
+        .folioPanelTitle("已导入字体") { Button("完成") { dismiss() }.folioHeaderAction() }
+        .folioMessage("字体删除失败", message: $deletionError)
     }
     private func confirmRemoval(_ font: FontFace) {
         let names = library.fonts.filter { $0.file == font.file }.map(\.label).joined(separator: "、")

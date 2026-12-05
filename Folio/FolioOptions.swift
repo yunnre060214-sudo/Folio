@@ -1,7 +1,6 @@
 import SwiftUI
 
 /// One app-owned, opaque option surface per presentation root (window / sheet).
-/// Native document pickers, share sheets and the system text-selection menu stay native.
 struct FolioChoice {
     let title: String
     let icon: String?
@@ -24,6 +23,8 @@ fileprivate struct FolioOptionRequest: Identifiable {
     let title: String
     let detail: String?
     let choices: [FolioChoice]
+    var cancelTitle = "取消"
+    var onDismiss: (() -> Void)?
 }
 
 struct FolioOptionsAction {
@@ -35,6 +36,10 @@ struct FolioOptionsAction {
     }
 
     func dismiss() { close() }
+
+    func notice(title: String, detail: String, onDismiss: @escaping () -> Void) {
+        show(FolioOptionRequest(title: title, detail: detail, choices: [], cancelTitle: "好", onDismiss: onDismiss))
+    }
 }
 
 private enum FolioOptionsKey: EnvironmentKey {
@@ -50,6 +55,25 @@ extension EnvironmentValues {
 
 extension View {
     func folioOptionHost() -> some View { modifier(FolioOptionHost()) }
+
+    func folioMessage(_ title: String, message: Binding<String?>) -> some View {
+        modifier(FolioMessage(title: title, message: message))
+    }
+}
+
+private struct FolioMessage: ViewModifier {
+    let title: String
+    @Binding var message: String?
+    @Environment(\.folioOptions) private var options
+
+    func body(content: Content) -> some View {
+        content.onChange(of: message, initial: true) { _, next in
+            guard let next else { return }
+            options.notice(title: title, detail: next) {
+                if message == next { message = nil }
+            }
+        }
+    }
 }
 
 private struct FolioOptionHost: ViewModifier {
@@ -63,34 +87,33 @@ private struct FolioOptionHost: ViewModifier {
                 .accessibilityHidden(request != nil)
                 .allowsHitTesting(request == nil)
             if let request {
-                Color.black.opacity(0.32)
+                FolioColors.surface
                     .ignoresSafeArea()
                     .onTapGesture { close() }
                     .accessibilityHidden(true)
-                    .transition(.opacity)
                 FolioOptionCard(request: request, cancel: { close() }, choose: { option in
                     close(then: option.action)
                 })
                 .id(request.id)
-                .transition(reduceMotion ? .opacity : .asymmetric(
-                    insertion: .offset(y: 22).combined(with: .scale(scale: 0.97, anchor: .bottom)).combined(with: .opacity),
-                    removal: .offset(y: 10).combined(with: .opacity)
-                ))
+                .transition(reduceMotion ? .identity : .offset(y: 18))
             }
         }
     }
 
     private func show(_ newRequest: FolioOptionRequest) {
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12)) {
+        withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) {
             request = newRequest
         }
     }
 
     private func close(then action: (() -> Void)? = nil) {
-        guard request != nil else { return }
+        guard let previous = request else { return }
         withAnimation(reduceMotion ? nil : .easeIn(duration: 0.13), completionCriteria: .logicallyComplete) {
             request = nil
-        } completion: { action?() }
+        } completion: {
+            previous.onDismiss?()
+            action?()
+        }
     }
 }
 
@@ -153,7 +176,7 @@ private struct FolioOptionCard: View {
                 .frame(height: min(CGFloat(request.choices.count) * (rowHeight + 1),
                                    max(72, proxy.size.height * 0.52)))
                 Rectangle().fill(FolioColors.rule).frame(height: 1)
-                Button("取消", action: cancel)
+                Button(request.cancelTitle, action: cancel)
                     .buttonStyle(.plain)
                     .font(.callout.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 48)
@@ -161,8 +184,8 @@ private struct FolioOptionCard: View {
             }
             .foregroundStyle(FolioColors.ink)
             .frame(maxWidth: 410)
-            .background(FolioColors.paper, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(FolioColors.paper)
+            .overlay { Rectangle().strokeBorder(FolioColors.rule).allowsHitTesting(false) }
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }

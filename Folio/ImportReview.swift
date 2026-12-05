@@ -48,11 +48,8 @@ struct ImportReview: View {
                 }
             }
             .background(FolioColors.paper)
-            .folioPanelTitle("导入书籍")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(saving ? "取消导入" : "关闭") { close() }
-                }
+            .folioPanelTitle("导入书籍") {
+                Button(saving ? "取消导入" : "关闭") { close() }.folioHeaderAction()
             }
         }
         .folioOptionHost()
@@ -252,8 +249,7 @@ private struct ImportPreviewPanel: View {
                     }
                     if source.format == .txt {
                         ChapterRuleOptions(rule: $options.rule, pattern: $options.pattern)
-                        Toggle("过滤常见下载站广告行", isOn: $options.filterAds)
-                            .tint(FolioColors.toggle)
+                        FolioToggle(title: "过滤常见下载站广告行", isOn: $options.filterAds)
                         if options.filterAds, let preview = activePreview {
                             Text("移除 \(preview.removedAds) 行，原文件仍可导出").font(.footnote)
                         }
@@ -263,7 +259,9 @@ private struct ImportPreviewPanel: View {
             if let activePreview {
                 if !activePreview.excerpt.isEmpty {
                     Section("正文预览") {
-                        Text(activePreview.excerpt).font(.body).textSelection(.enabled).lineLimit(8)
+                        Text(activePreview.excerpt).font(.body).lineLimit(8)
+                        Button("复制正文预览") { UIPasteboard.general.string = activePreview.excerpt }
+                            .buttonStyle(.plain)
                     }
                 }
                 ChapterPreview(chapters: activePreview.item.document.chapters, report: activePreview.report,

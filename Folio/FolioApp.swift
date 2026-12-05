@@ -18,6 +18,7 @@ struct FolioApp: App {
     var body: some Scene {
         WindowGroup {
             Shelf()
+                .folioErrors(library)
                 .folioOptionHost()
                 .environmentObject(library)
                 .tint(FolioColors.ink)
@@ -133,10 +134,10 @@ struct Shelf: View {
             }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: types, allowsMultipleSelection: true, onCompletion: importBooks)
-        .sheet(isPresented: $showSettings, onDismiss: presentPendingImports) {
+        .fullScreenCover(isPresented: $showSettings, onDismiss: presentPendingImports) {
             SettingsPanel().folioOptionHost()
         }
-        .sheet(item: $editingBook, onDismiss: presentPendingImports) { book in
+        .fullScreenCover(item: $editingBook, onDismiss: presentPendingImports) { book in
             BookMetadataEditor(book: book) { title, author in
                 library.change(book.id) {
                     $0.title = title
@@ -144,13 +145,12 @@ struct Shelf: View {
                 }
             }
         }
-        .sheet(item: $importRequest, onDismiss: finishImport) { request in
+        .fullScreenCover(item: $importRequest, onDismiss: finishImport) { request in
             ImportReview(request: request) { importedBookToOpen = $0 }
         }
         .sheet(item: $exportFile, onDismiss: presentPendingImports) { file in
             ShelfShareSheet(url: file.url) { exportFile = nil }
         }
-        .folioErrors(library)
         .onAppear {
             ReadingTrace.signposter.emitEvent("Shelf Appeared")
             presentPendingImports()
@@ -438,12 +438,6 @@ struct Shelf: View {
 
 extension View {
     func folioErrors(_ library: Library) -> some View {
-        alert("Folio", isPresented: Binding(
-            get: { library.error != nil }, set: { if !$0 { library.error = nil } }
-        )) {
-            Button("好", role: .cancel) { library.error = nil }
-        } message: {
-            Text(library.error ?? "")
-        }
+        folioMessage("Folio", message: Binding(get: { library.error }, set: { library.error = $0 }))
     }
 }

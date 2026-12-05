@@ -30,7 +30,7 @@ struct ChapterPreview: View {
                     NavigationLink("查看编号与重复项") {
                         List(report.examples.indices, id: \.self) { Text(report.examples[$0]) }
                             .listStyle(.plain)
-                            .folioPanelTitle("识别问题")
+                            .folioBackPanelTitle("识别问题")
                     }
                 }
             }
@@ -39,7 +39,7 @@ struct ChapterPreview: View {
                 NavigationLink("查看完整目录 · \(chapters.count) 项") {
                     List(chapters) { Text($0.displayTitle) }
                         .listStyle(.plain)
-                        .folioPanelTitle("目录预览")
+                        .folioBackPanelTitle("目录预览")
                 }
             }
         }
@@ -72,20 +72,19 @@ struct ChapterRescanPanel: View {
                 if ready == options, let error { Section { Text(error) } }
             }
             .listStyle(.plain)
-            .folioPanelTitle("重新识别目录")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("应用") {
-                        guard ready == options, let scan else { return }
-                        do {
-                            try save(scan.chapters)
-                            dismiss()
-                        } catch { self.error = error.localizedDescription }
-                    }
-                    .disabled(ready != options || scan == nil)
+            .folioPanelTitle("重新识别目录", leading: {
+                Button("取消") { dismiss() }.folioHeaderAction()
+            }, trailing: {
+                Button("应用") {
+                    guard ready == options, let scan else { return }
+                    do {
+                        try save(scan.chapters)
+                        dismiss()
+                    } catch { self.error = error.localizedDescription }
                 }
-            }
+                .folioHeaderAction()
+                .disabled(ready != options || scan == nil)
+            })
         }
         .folioOptionHost()
         .task(id: options) {
@@ -129,31 +128,29 @@ struct ChapterBatchEditPanel: View {
             }
             .listStyle(.plain)
             .scrollDismissesKeyboard(.interactively)
-            .folioPanelTitle("批量改名")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        let updated = chapters.map { chapter in
-                            guard let title = edits[chapter.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                  !title.isEmpty, title != chapter.displayTitle else { return chapter }
-                            var renamed = chapter
-                            let parts = TextImport.heading(title) ?? ("", title)
-                            renamed.number = parts.0
-                            renamed.title = parts.1
-                            return renamed
-                        }
-                        do {
-                            try save(updated)
-                            dismiss()
-                        } catch { self.error = error.localizedDescription }
+            .folioPanelTitle("批量改名", leading: {
+                Button("取消") { dismiss() }.folioHeaderAction()
+            }, trailing: {
+                Button("保存") {
+                    let updated = chapters.map { chapter in
+                        guard let title = edits[chapter.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !title.isEmpty, title != chapter.displayTitle else { return chapter }
+                        var renamed = chapter
+                        let parts = TextImport.heading(title) ?? ("", title)
+                        renamed.number = parts.0
+                        renamed.title = parts.1
+                        return renamed
                     }
-                    .disabled(edits.isEmpty)
+                    do {
+                        try save(updated)
+                        dismiss()
+                    } catch { self.error = error.localizedDescription }
                 }
-            }
-            .alert("无法保存目录", isPresented: Binding(
-                get: { error != nil }, set: { if !$0 { error = nil } }
-            )) { Button("好", role: .cancel) { error = nil } } message: { Text(error ?? "") }
+                .folioHeaderAction()
+                .disabled(edits.isEmpty)
+            })
         }
+        .folioMessage("无法保存目录", message: $error)
+        .folioOptionHost()
     }
 }

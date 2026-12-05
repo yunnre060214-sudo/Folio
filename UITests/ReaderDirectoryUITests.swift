@@ -19,6 +19,7 @@ final class ReaderDirectoryUITests: XCTestCase {
         center.tap()
         XCTAssertTrue(directory.waitForExistence(timeout: 5))
         directory.tap()
+        XCTAssertTrue(app.textFields["搜索章节"].waitForExistence(timeout: 5))
         let first = app.buttons["试读章节"]
         let skipped = app.buttons["可跳过的章节"]
         let destination = app.buttons["单页章节"]

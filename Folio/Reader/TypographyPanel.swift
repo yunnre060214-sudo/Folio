@@ -32,11 +32,9 @@ struct ReaderTypographyPanel: View {
                         .accessibilityIdentifier("typography.done")
                 }
             }
-            Picker("排版类别", selection: $section) {
-                ForEach(Section.allCases) { item in Text(item.rawValue).tag(item) }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("typography.sections")
+            FolioTabs(options: Section.allCases, selection: $section, title: \.rawValue)
+                .accessibilityLabel("排版类别")
+                .accessibilityIdentifier("typography.sections")
             ScrollView {
                 VStack(spacing: 4) {
                     switch section {
@@ -160,11 +158,9 @@ struct ReaderTypographyPanel: View {
 
     private func slider(_ name: String, _ value: Binding<Double>, in bounds: ClosedRange<Double>,
                         step: Double) -> some View {
-        Slider(value: value, in: bounds, step: step) { editing in
-            if !editing { commit() }
-        }
-        .accessibilityLabel(name)
-        .accessibilityValue(formatted(value.wrappedValue) + " pt")
+        FolioSlider(value: value, bounds: bounds, step: step, label: name,
+                    formatted: { formatted($0) + " pt" }, commit: commit)
+            .frame(height: FolioDesign.tapTarget)
     }
 
     /// A pick or toggle is complete immediately; slider drags only commit on release.
@@ -180,10 +176,8 @@ struct ReaderTypographyPanel: View {
     }
 
     private func typographyToggle(_ title: String, isOn: Binding<Bool>) -> some View {
-        Toggle(title, isOn: isOn)
-            .toggleStyle(.switch)
+        FolioToggle(title: title, isOn: isOn)
             .padding(.trailing, 8)
-            .frame(minHeight: 44)
     }
 
     private func choice<T: Hashable>(_ title: String, _ values: [T], _ value: Binding<T>,

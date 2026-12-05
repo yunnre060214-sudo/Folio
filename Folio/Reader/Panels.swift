@@ -47,8 +47,9 @@ struct SettingsPanel: View {
             .buttonStyle(.plain)
             .foregroundStyle(FolioColors.ink)
             .background(FolioColors.paper)
-            .folioPanelTitle(fromReader ? "阅读偏好" : "阅读设置")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .folioPanelTitle(fromReader ? "阅读偏好" : "阅读设置") {
+                Button("完成") { dismiss() }.folioHeaderAction()
+            }
         }
         .folioInterfaceAppearance(library.appearance.interface)
     }
@@ -76,7 +77,7 @@ private struct ReadingPaperPicker: View {
                             .background(Color(uiColor: paper.background), in: RoundedRectangle(cornerRadius: 6))
                             .overlay {
                                 RoundedRectangle(cornerRadius: 6)
-                                    .strokeBorder(Color(uiColor: paper.ink).opacity(0.24))
+                                    .strokeBorder(FolioColors.rule)
                             }
                             .accessibilityHidden(true)
                         Text(option.title)
@@ -119,7 +120,7 @@ private struct DefaultTypographyPage: View {
         ReaderTypographyPanel(draft: $draft, fonts: library.fonts,
                               importFont: { importingFont = true }, manageFonts: { managingFonts = true },
                               commit: save)
-            .folioPanelTitle("通用排版")
+            .folioBackPanelTitle("通用排版")
             .onDisappear(perform: save)
             .onChange(of: phase) { _, state in if state != .active { save() } }
             .onChange(of: library.fonts) { _, _ in draft = library.typographyWithAvailableFont(draft) }
@@ -135,18 +136,9 @@ private struct DefaultTypographyPage: View {
                     if (error as NSError).code != NSUserCancelledError { fontError = error.localizedDescription }
                 }
             }
-            .alert("字体导入失败", isPresented: Binding(get: { fontError != nil },
-                                                      set: { if !$0 { fontError = nil } })) {
-                Button("好", role: .cancel) { fontError = nil }
-            } message: { Text(fontError ?? "") }
-            .sheet(isPresented: $managingFonts) {
-                NavigationStack {
-                    ImportedFontsPanel()
-                        .toolbar { ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { managingFonts = false }
-                        } }
-                }
-                .folioOptionHost()
+            .folioMessage("字体导入失败", message: $fontError)
+            .fullScreenCover(isPresented: $managingFonts) {
+                ImportedFontsPanel().folioOptionHost()
             }
     }
 
@@ -243,29 +235,30 @@ struct DirectoryPanel: View {
                     completedSearch = search
                 }
             }
-            .folioPanelTitle("目录")
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索章节")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                if editable {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(editing ? "完成" : "编辑") { editing.toggle() }
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            var actions = [FolioChoice]()
-                            if rescanText != nil {
-                                actions.append(FolioChoice(title: "重新识别目录", icon: "text.magnifyingglass") { maintenance = .rescan })
-                            }
-                            actions.append(FolioChoice(title: "批量改名", icon: "pencil") { maintenance = .rename })
-                            options(title: "目录管理", choices: actions)
-                        } label: { FolioIcon("ellipsis.circle") }
-                        .accessibilityLabel("目录管理")
-                    }
-                }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                FolioSearchField(prompt: "搜索章节", text: query) { query = $0 }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(FolioColors.paper)
             }
+            .folioPanelTitle("目录", leading: {
+                Button("关闭") { dismiss() }.folioHeaderAction()
+            }, trailing: {
+                if editable {
+                    Button(editing ? "完成" : "编辑") { editing.toggle() }.folioHeaderAction()
+                    Button {
+                        var actions = [FolioChoice]()
+                        if rescanText != nil {
+                            actions.append(FolioChoice(title: "重新识别目录", icon: "text.magnifyingglass") { maintenance = .rescan })
+                        }
+                        actions.append(FolioChoice(title: "批量改名", icon: "pencil") { maintenance = .rename })
+                        options(title: "目录管理", choices: actions)
+                    } label: { FolioIcon("ellipsis") }
+                    .accessibilityLabel("目录管理")
+                }
+            })
         }
-        .sheet(item: $maintenance) { operation in
+        .fullScreenCover(item: $maintenance) { operation in
             switch operation {
             case .rescan:
                 if let rescanText { ChapterRescanPanel(text: rescanText, save: update) }
@@ -288,11 +281,10 @@ struct MarksPanel: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("类型", selection: $filter) {
-                    Text("全部").tag(ReadingMark.Kind?.none)
-                    ForEach(ReadingMark.Kind.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                FolioTabs(options: [nil] + ReadingMark.Kind.allCases.map(Optional.some), selection: $filter) {
+                    $0?.title ?? "全部"
                 }
-                .pickerStyle(.segmented)
+                .accessibilityLabel("类型")
                 .padding()
                 let items = marks.filter { filter == nil || filter == $0.kind }.sorted { $0.offset < $1.offset }
                 if items.isEmpty {
@@ -323,9 +315,11 @@ struct MarksPanel: View {
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { jump(mark.offset) }
                         .accessibilityAction(named: Text("记录操作")) { markOptions(mark) }
-                        .swipeActions {
-                            Button("删除") { confirmRemoval(mark) }.tint(FolioColors.destructive)
-                            if mark.kind == .note { Button("编辑") { edit(mark) }.tint(Color(white: 0.37)) }
+                        .padding(.trailing, FolioDesign.tapTarget)
+                        .overlay(alignment: .trailing) {
+                            Button { markOptions(mark) } label: { FolioIcon("ellipsis") }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("记录操作")
                         }
 
                     }
@@ -335,8 +329,7 @@ struct MarksPanel: View {
                 }
             }
             .background(FolioColors.paper)
-            .folioPanelTitle("书签与笔记")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
+            .folioPanelTitle("书签与笔记") { Button("关闭") { dismiss() }.folioHeaderAction() }
         }
     }
 
@@ -385,19 +378,18 @@ struct NoteEditor: View {
             }
             .padding()
             .background(FolioColors.paper)
-            .folioPanelTitle("笔记")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        var edited = mark
-                        edited.note = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if onSave(edited) { dismiss() }
-                        else { saveFailed = true }
-                    }
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .folioPanelTitle("笔记", leading: {
+                Button("取消") { dismiss() }.folioHeaderAction()
+            }, trailing: {
+                Button("保存") {
+                    var edited = mark
+                    edited.note = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if onSave(edited) { dismiss() }
+                    else { saveFailed = true }
                 }
-            }
+                .folioHeaderAction()
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            })
             .task { focused = true }
         }
     }
@@ -424,9 +416,9 @@ struct SearchPanel: View {
         let groups = Dictionary(grouping: hits) { document.index(containing: $0.offset) }
         NavigationStack {
             VStack(spacing: 0) {
-                CommittedSearchField(prompt: "搜索当前书籍", changed: updateQuery)
-                    .frame(height: 48)
-                    .padding(.horizontal, FolioDesign.inset - 8)
+                FolioSearchField(prompt: "搜索当前书籍", text: request.query, changed: updateQuery)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
                 if hits.isEmpty {
                     Group {
                         if busy { ProgressView() }
@@ -468,8 +460,7 @@ struct SearchPanel: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(FolioColors.paper)
-            .folioPanelTitle("全文搜索")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
+            .folioPanelTitle("全文搜索") { Button("关闭") { dismiss() }.folioHeaderAction() }
             .task(id: current) { await load(current) }
         }
     }
@@ -511,41 +502,5 @@ struct SearchPanel: View {
             value[lower..<upper].font = .callout.bold()
         }
         return Text(value)
-    }
-}
-
-private struct CommittedSearchField: UIViewRepresentable {
-    let prompt: String
-    let changed: (String) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(changed: changed) }
-
-    func makeUIView(context: Context) -> UISearchBar {
-        let field = UISearchBar()
-        field.searchBarStyle = .minimal
-        field.placeholder = prompt
-        field.autocapitalizationType = .none
-        field.delegate = context.coordinator
-        return field
-    }
-
-    func updateUIView(_ field: UISearchBar, context: Context) {
-        context.coordinator.changed = changed
-    }
-
-    final class Coordinator: NSObject, UISearchBarDelegate {
-        var changed: (String) -> Void
-
-        init(changed: @escaping (String) -> Void) { self.changed = changed }
-
-        func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
-            if searchBar.searchTextField.markedTextRange == nil { changed(searchText) }
-        }
-
-        func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
-            searchBar.searchTextField.unmarkText()
-            changed(searchBar.text ?? "")
-            searchBar.resignFirstResponder()
-        }
     }
 }

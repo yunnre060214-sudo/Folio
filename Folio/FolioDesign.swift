@@ -18,8 +18,12 @@ enum FolioColors {
             ? UIColor(red: 1.00, green: 0.53, blue: 0.51, alpha: 1)
             : UIColor(red: 0.67, green: 0.17, blue: 0.16, alpha: 1)
     })
-    static let surface = ink.opacity(0.08)
-    static let rule = ink.opacity(0.12)
+    static let surface = Color(uiColor: UIColor { traits in
+        UIColor(white: traits.userInterfaceStyle == .dark ? 0.12 : 0.95, alpha: 1)
+    })
+    static let rule = Color(uiColor: UIColor { traits in
+        UIColor(white: traits.userInterfaceStyle == .dark ? 0.26 : 0.84, alpha: 1)
+    })
 }
 
 enum FolioDesign {
@@ -80,10 +84,48 @@ extension View {
         }
     }
 
-    func folioPanelTitle(_ title: String) -> some View {
-        navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(FolioColors.paper, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
+    func folioPanelTitle<Trailing: View>(_ title: String, @ViewBuilder trailing: () -> Trailing) -> some View {
+        folioPanelTitle(title, leading: { EmptyView() }, trailing: trailing)
+    }
+
+    func folioPanelTitle<Leading: View, Trailing: View>(_ title: String, @ViewBuilder leading: () -> Leading,
+                                                      @ViewBuilder trailing: () -> Trailing) -> some View {
+        safeAreaInset(edge: .top, spacing: 0) {
+            HStack(spacing: 10) {
+                leading()
+                Text(title)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                trailing()
+            }
+            .font(.callout)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 48)
+            .buttonStyle(.plain)
+            .foregroundStyle(FolioColors.ink)
+            .background(FolioColors.paper.ignoresSafeArea(edges: .top))
+            .overlay(alignment: .bottom) { Rectangle().fill(FolioColors.rule).frame(height: 1) }
+        }
+        .background(FolioColors.paper.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    func folioBackPanelTitle(_ title: String) -> some View {
+        folioPanelTitle(title, leading: { FolioBackButton() }, trailing: { EmptyView() })
+    }
+
+    func folioHeaderAction() -> some View {
+        frame(minWidth: FolioDesign.tapTarget, minHeight: FolioDesign.tapTarget)
+            .contentShape(Rectangle())
+    }
+}
+
+private struct FolioBackButton: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Button { dismiss() } label: { FolioIcon("chevron.left") }
+            .accessibilityLabel("返回")
     }
 }
