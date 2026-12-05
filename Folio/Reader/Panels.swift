@@ -11,13 +11,14 @@ struct SettingsPanel: View {
             ScrollView {
                 VStack(spacing: 22) {
                     ReadingNavigationControls()
-                    SettingsGroup(title: "外观", detail: "颜色对所有书籍生效，与本书的独立排版无关。") {
-                        SettingsChoice(title: "正文颜色", values: AppearanceSettings.Reading.allCases, selection: Binding(
+                    SettingsGroup(title: "阅读背景", detail: "只改变正文纸色，应用于所有书籍。选定纸色后，切换界面外观不会改变它。") {
+                        ReadingPaperPicker(selection: Binding(
                             get: { library.appearance.reading },
                             set: library.setReadingAppearance
-                        ), label: \.title)
-                        SettingsRule()
-                        SettingsChoice(title: "界面颜色", values: AppearanceSettings.Interface.allCases, selection: Binding(
+                        ))
+                    }
+                    SettingsGroup(title: "外观", detail: "改变书架和菜单的颜色。只有阅读背景选了「跟随外观」，纸色才会一起变化。") {
+                        SettingsChoice(title: "界面外观", values: AppearanceSettings.Interface.allCases, selection: Binding(
                             get: { library.appearance.interface },
                             set: library.setInterfaceAppearance
                         ), label: \.title)
@@ -50,6 +51,57 @@ struct SettingsPanel: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
         .folioInterfaceAppearance(library.appearance.interface)
+    }
+}
+
+private struct ReadingPaperPicker: View {
+    @Binding var selection: AppearanceSettings.Reading
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2)
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+            ForEach(AppearanceSettings.Reading.allCases) { option in
+                let paper = option.paper(for: colorScheme)
+                let selected = selection == option
+                Button {
+                    selection = option
+                } label: {
+                    HStack(spacing: 9) {
+                        Text("文")
+                            .font(.system(.caption, design: .serif, weight: .semibold))
+                            .foregroundStyle(Color(uiColor: paper.ink))
+                            .frame(width: 27, height: 27)
+                            .background(Color(uiColor: paper.background), in: RoundedRectangle(cornerRadius: 6))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(Color(uiColor: paper.ink).opacity(0.24))
+                            }
+                            .accessibilityHidden(true)
+                        Text(option.title)
+                            .font(.footnote.weight(selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? FolioColors.ink : FolioColors.secondaryInk)
+                        Spacer(minLength: 0)
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(FolioColors.toggle)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
+                    .background(FolioColors.paper, in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("reading-paper-\(option.rawValue)")
+            }
+        }
+        .padding(8)
     }
 }
 
@@ -92,6 +144,7 @@ private struct DefaultTypographyPage: View {
                             Button("完成") { managingFonts = false }
                         } }
                 }
+                .folioOptionHost()
             }
     }
 
@@ -109,6 +162,7 @@ struct DirectoryPanel: View {
     let merge: (Int) -> Void
     let update: ([Chapter]) throws -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.folioOptions) private var options
     @State private var editing = false
     @State private var query = ""
     @State private var matches: [Int] = []
@@ -143,9 +197,12 @@ struct DirectoryPanel: View {
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(index == current ? .isSelected : [])
                         if editing {
-                            Menu {
-                                Button("修改标题") { rename(index) }
-                                if index > 0 { Button("并入上一章") { merge(index) } }
+                            Button {
+                                var actions = [FolioChoice(title: "修改标题", icon: "pencil") { rename(index) }]
+                                if index > 0 {
+                                    actions.append(FolioChoice(title: "并入上一章", icon: "arrow.turn.up.left") { merge(index) })
+                                }
+                                options(title: chapters[index].displayTitle, choices: actions)
                             } label: { FolioIcon("ellipsis") }
                             .accessibilityLabel("编辑此章")
                         }
@@ -186,11 +243,13 @@ struct DirectoryPanel: View {
                         Button(editing ? "完成" : "编辑") { editing.toggle() }
                     }
                     ToolbarItem(placement: .primaryAction) {
-                        Menu {
+                        Button {
+                            var actions = [FolioChoice]()
                             if rescanText != nil {
-                                Button("重新识别目录") { maintenance = .rescan }
+                                actions.append(FolioChoice(title: "重新识别目录", icon: "text.magnifyingglass") { maintenance = .rescan })
                             }
-                            Button("批量改名") { maintenance = .rename }
+                            actions.append(FolioChoice(title: "批量改名", icon: "pencil") { maintenance = .rename })
+                            options(title: "目录管理", choices: actions)
                         } label: { FolioIcon("ellipsis.circle") }
                         .accessibilityLabel("目录管理")
                     }
@@ -215,7 +274,7 @@ struct MarksPanel: View {
     let remove: (ReadingMark) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var filter: ReadingMark.Kind?
-    @State private var toRemove: ReadingMark?
+    @Environment(\.folioOptions) private var options
 
     var body: some View {
         NavigationStack {
@@ -233,7 +292,6 @@ struct MarksPanel: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List(items) { mark in
-                        Button { jump(mark.offset) } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 Text(mark.kind.title).font(.caption).foregroundStyle(FolioColors.ink)
                                 if !mark.note.isEmpty { Text(mark.note).foregroundStyle(.primary).lineLimit(3) }
@@ -244,16 +302,23 @@ struct MarksPanel: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 5)
                             .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                        .gesture(LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
+                            .exclusively(before: TapGesture()).onEnded { result in
+                                switch result {
+                                case .first(true): markOptions(mark)
+                                case .first(false): break
+                                case .second: jump(mark.offset)
+                                }
+                            })
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { jump(mark.offset) }
+                        .accessibilityAction(named: Text("记录操作")) { markOptions(mark) }
                         .swipeActions {
-                            Button("删除") { toRemove = mark }.tint(Color(white: 0.22))
+                            Button("删除") { confirmRemoval(mark) }.tint(FolioColors.destructive)
                             if mark.kind == .note { Button("编辑") { edit(mark) }.tint(Color(white: 0.37)) }
                         }
-                        .contextMenu {
-                            if mark.kind == .note { Button("编辑笔记") { edit(mark) } }
-                            Button("删除") { toRemove = mark }
-                        }
+
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
@@ -264,11 +329,19 @@ struct MarksPanel: View {
             .folioPanelTitle("书签与笔记")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
         }
-        .confirmationDialog("删除这条记录？", isPresented: Binding(
-            get: { toRemove != nil }, set: { if !$0 { toRemove = nil } }
-        ), titleVisibility: .visible, presenting: toRemove) { mark in
-            Button("删除") { remove(mark) }
-        }
+    }
+
+    private func markOptions(_ mark: ReadingMark) {
+        var choices = [FolioChoice]()
+        if mark.kind == .note { choices.append(FolioChoice(title: "编辑笔记", icon: "pencil") { edit(mark) }) }
+        choices.append(FolioChoice(title: "删除", icon: "trash", isDestructive: true) { confirmRemoval(mark) })
+        options(title: mark.kind.title, choices: choices)
+    }
+
+    private func confirmRemoval(_ mark: ReadingMark) {
+        options(title: "删除这条记录？", detail: mark.quote, choices: [
+            FolioChoice(title: "删除", icon: "trash", isDestructive: true) { remove(mark) }
+        ])
     }
 }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum ShelfLayout: String {
     case list, covers
@@ -16,6 +17,14 @@ enum ShelfSort: String, CaseIterable {
         case .recent: "最近阅读"
         case .title: "书名"
         case .progress: "阅读进度"
+        }
+    }
+
+    var actionIcon: String {
+        switch self {
+        case .recent: "clock"
+        case .title: "textformat"
+        case .progress: "chart.bar.xaxis"
         }
     }
 
@@ -72,6 +81,7 @@ struct ShelfBookLabel: View {
                 }
                 Text([book.author, book.format.name].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.footnote)
+                    .foregroundStyle(FolioColors.secondaryInk)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -193,4 +203,19 @@ struct BookMetadataEditor: View {
     }
 
     private var cleanTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+struct ShelfShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    let onFinish: () -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in
+            Task { @MainActor in onFinish() }
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

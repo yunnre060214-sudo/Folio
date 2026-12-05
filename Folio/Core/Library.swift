@@ -37,6 +37,9 @@ struct ReadingSettings: Codable, Hashable, Sendable {
 
     enum Paper: String, Codable, CaseIterable {
         case white = "白纸"
+        case cream = "米黄纸"
+        case sage = "雾绿纸"
+        case mist = "雾蓝纸"
         case dark = "夜间"
 
         init(from decoder: Decoder) throws {
@@ -45,10 +48,38 @@ struct ReadingSettings: Codable, Hashable, Sendable {
             self = Self(rawValue: value) ?? .white
         }
 
-        var background: UIColor { self == .dark ? .black : .white }
-        var ink: UIColor { self == .dark ? .white : .black }
+        var background: UIColor {
+            switch self {
+            case .white: return .white
+            case .cream: return Self.rgb(246, 237, 218)
+            case .sage: return Self.rgb(229, 239, 231)
+            case .mist: return Self.rgb(229, 238, 248)
+            case .dark: return .black
+            }
+        }
+
+        var ink: UIColor {
+            switch self {
+            case .white: return .black
+            case .cream: return Self.rgb(40, 35, 24)
+            case .sage: return Self.rgb(25, 40, 32)
+            case .mist: return Self.rgb(24, 35, 52)
+            case .dark: return .white
+            }
+        }
+
         var selection: UIColor {
-            UIColor(white: self == .dark ? 0.25 : 0.87, alpha: 1)
+            switch self {
+            case .white: return UIColor(white: 0.87, alpha: 1)
+            case .cream: return Self.rgb(235, 215, 170)
+            case .sage: return Self.rgb(201, 225, 210)
+            case .mist: return Self.rgb(198, 217, 241)
+            case .dark: return UIColor(white: 0.25, alpha: 1)
+            }
+        }
+
+        private static func rgb(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> UIColor {
+            UIColor(red: red / 255, green: green / 255, blue: blue / 255, alpha: 1)
         }
         var searchHighlight: UIColor {
             self == .dark ? UIColor(red: 0.12, green: 0.28, blue: 0.51, alpha: 1)

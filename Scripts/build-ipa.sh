@@ -30,7 +30,7 @@ version=$(tr -d '[:space:]' < VERSION)
 build_number=${GITHUB_RUN_NUMBER:-1}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build_number" =~ ^[0-9]+$ ]]
 xcodegen generate
-if [[ "${1:-}" != --package-only && ( "${GITHUB_ACTIONS:-}" == true || "${1:-}" == --test ) ]]; then
+if [[ "${1:-}" != --package-only && ( "${GITHUB_ACTIONS:-}" == true || "${1:-}" == --test || "${1:-}" == --test-only ) ]]; then
     simulator=$(xcrun simctl list devices available -j | python3 -c '
 import json, re, sys
 devices = json.load(sys.stdin)["devices"]
@@ -53,6 +53,9 @@ print(max(candidates)[-1])
         -derivedDataPath "$PWD/build/simulator" \
         -parallel-testing-enabled NO -test-timeouts-enabled YES CODE_SIGNING_ALLOWED=NO test
 fi
+
+# Simulator-only PR checks must never package or publish a release.
+if [[ "${1:-}" == --test-only ]]; then exit 0; fi
 
 xcodebuild -quiet -project Folio.xcodeproj -scheme Folio \
     -configuration Release -destination 'generic/platform=iOS' \

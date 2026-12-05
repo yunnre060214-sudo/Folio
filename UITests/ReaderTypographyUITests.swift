@@ -60,8 +60,23 @@ final class ReaderTypographyUITests: XCTestCase {
         XCTAssertNotEqual(slider.value as? String, original)
         done.tap()
         app.buttons["阅读偏好"].tap()
-        XCTAssertTrue(app.buttons["正文颜色"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["reading-paper-appearance"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.sliders["字号"].exists)
+
+        func verifyOptions(_ label: String, expected: [String]) throws {
+            let row = app.buttons[label]
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            let previousValue = try XCTUnwrap(row.value as? String)
+            row.tap()
+            let cancel = app.buttons["folio.options.cancel"]
+            XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+            for option in expected { XCTAssertTrue(app.buttons[option].exists) }
+            cancel.tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            XCTAssertEqual(row.value as? String, previousValue)
+        }
+        try verifyOptions("翻页动画", expected: ["无动画", "水平滑动"])
+        try verifyOptions("点按翻页", expected: ["两侧", "加宽两侧"])
         #else
         throw XCTSkip("The isolated fixture runs only in a simulator.")
         #endif

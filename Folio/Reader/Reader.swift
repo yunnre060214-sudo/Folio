@@ -8,6 +8,17 @@ struct Reader: View {
         var id: String { rawValue }
     }
 
+    private enum BookmarkChange {
+        case added, removed
+
+        var announcement: String {
+            switch self {
+            case .added: return "已添加本页书签"
+            case .removed: return "已移除本页书签"
+            }
+        }
+    }
+
     private struct MarkDraft: Identifiable {
         var mark: ReadingMark
         var id: UUID { mark.id }
@@ -143,8 +154,10 @@ struct Reader: View {
             let settings = activeSettings
             let paper = library.appearance.reading.paper(for: colorScheme)
             let editingTypography = typographyOpen
-            let panelHeight = min(typeSize.isAccessibilitySize ? 370 : 286,
-                                  proxy.size.height * (typeSize.isAccessibilitySize ? 0.56 : 0.42))
+            let panelHeight = ReaderTypographySheetSizing.contentHeight(
+                availableHeight: proxy.size.height, topInset: proxy.safeAreaInsets.top,
+                bottomInset: proxy.safeAreaInsets.bottom, accessibility: typeSize.isAccessibilitySize
+            )
             let geometry = PageGeometry(width: proxy.size.width, height: proxy.size.height,
                                         topInset: proxy.safeAreaInsets.top, bottomInset: proxy.safeAreaInsets.bottom,
                                         settings: settings, footerSpace: 55)
@@ -176,7 +189,7 @@ struct Reader: View {
                         returnBar(paper: paper)
                     }
                 }
-                .background(FolioColors.paper.ignoresSafeArea())
+                .background(Color(uiColor: paper.background).ignoresSafeArea())
                 .task(id: layout) { await updateLayout(layout) }
                 .task(id: preload, priority: .utility) {
                     if let preload { await preloadAdjacentChapters(preload) }
@@ -226,6 +239,7 @@ struct Reader: View {
                         }
                     }
             }
+            .folioOptionHost()
         }
         .sheet(item: $panel, onDismiss: {
             if let pendingNote {
@@ -234,6 +248,7 @@ struct Reader: View {
             }
         }) { panel in
             panelContent(panel)
+                .folioOptionHost()
         }
         .sheet(item: $markDraft) { draft in
             NoteEditor(mark: draft.mark, onSave: saveMark)
@@ -386,6 +401,7 @@ struct Reader: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("移除本页书签")
+                .accessibilityIdentifier("reader.pageBookmark")
             }
             Spacer()
             if pagination.isComplete {
@@ -411,7 +427,7 @@ struct Reader: View {
             if !chapter.title.isEmpty {
                 Text(chapter.title)
                     .font(Font(geometry.titleFont))
-                    .lineSpacing(5)
+                    .lineSpacing(ReaderChapterTypography.titleLineSpacing)
                     .lineLimit(4)
             }
         }
@@ -446,9 +462,9 @@ struct Reader: View {
 
     private var bottomBar: some View {
         HStack(spacing: 0) {
-            dockButton("目录", icon: "list.bullet") { open(.directory) }
-            dockButton("搜索", icon: "magnifyingglass") { open(.search) }
-            dockButton("排版", icon: "textformat.size") {
+            dockButton(.contents) { open(.directory) }
+            dockButton(.search) { open(.search) }
+            dockButton(.typography) {
                 if landingPage != nil { finishPendingPage() }
                 withAnimation(typographyAnimation) {
                     typographyDraft = activeSettings
@@ -456,8 +472,8 @@ struct Reader: View {
                     selection = false
                 }
             }
-            dockButton("书签", icon: "bookmark") { open(.marks) }
-            dockButton("进度", icon: "percent") { open(.progress) }
+            dockButton(.marks) { open(.marks) }
+            dockButton(.progress) { open(.progress) }
         }
         .foregroundStyle(FolioColors.ink)
         .padding(.horizontal, 17)
@@ -466,17 +482,15 @@ struct Reader: View {
         .overlay(alignment: .top) { Rectangle().fill(FolioColors.rule).frame(height: 1) }
     }
 
-    private func dockButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func dockButton(_ icon: ReaderDockSymbol, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: icon).font(.system(size: 17, weight: .medium))
-                Text(title).font(.caption2).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
-            .contentShape(Rectangle())
+            icon
+                .accessibilityHidden(true)
+                .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title == "书签" ? "书签与笔记" : title)
+        .accessibilityLabel(icon.title)
     }
 
     private var crossPageBar: some View {
@@ -542,8 +556,10 @@ struct Reader: View {
         if bookmarkPull > 0 {
             let existing = bookmarkOnPage != nil
             let ready = bookmarkPull >= bookmarkPullThreshold
-            Label(existing ? "本页已加书签" : (ready ? "松手添加书签" : "下拉添加书签"),
-                  systemImage: existing || ready ? "bookmark.fill" : "bookmark")
+            let instruction = existing
+                ? (ready ? "松手移除书签" : "下拉移除书签")
+                : (ready ? "松手添加书签" : "下拉添加书签")
+            Label(instruction, systemImage: existing ? "bookmark.slash" : (ready ? "bookmark.fill" : "bookmark"))
                 .font(.system(size: 13, weight: .medium))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
@@ -866,10 +882,8 @@ struct Reader: View {
         }
 
         if touch.axis == .vertical {
-            if value.translation.height >= bookmarkPullThreshold, canPullBookmark(touch, width: geometry.width),
-               addBookmark() {
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-                UIAccessibility.post(notification: .announcement, argument: "已添加本页书签")
+            if value.translation.height >= bookmarkPullThreshold, canPullBookmark(touch, width: geometry.width) {
+                toggleBookmark()
             }
             settleNearCurrentPage(width: geometry.width)
             return
@@ -921,7 +935,9 @@ struct Reader: View {
 
     private func canPullBookmark(_ touch: PagingTouch, width: CGFloat) -> Bool {
         !controls && !typographyOpen && !selection && crossPageSelection == nil && navigation == nil &&
-        currentPage != nil && abs(touch.start - CGFloat(settledPageNumber) * width) < 1
+        panel == nil && markDraft == nil && chapterEdit == nil && !importingFont && !managingFonts &&
+        touch.interruptedPage == nil && currentPage != nil &&
+        abs(touch.start - CGFloat(settledPageNumber) * width) < 1
     }
 
     private func clearBookmarkPull() {
@@ -1096,8 +1112,16 @@ struct Reader: View {
     }
 
     private func toggleBookmark() {
-        if let bookmarkOnPage { deleteMark(bookmarkOnPage); return }
-        addBookmark()
+        let change: BookmarkChange
+        if let bookmarkOnPage {
+            guard removeMark(bookmarkOnPage) else { return }
+            change = .removed
+        } else {
+            guard addBookmark() else { return }
+            change = .added
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        UIAccessibility.post(notification: .announcement, argument: change.announcement)
     }
 
     @discardableResult
@@ -1138,9 +1162,13 @@ struct Reader: View {
         return true
     }
 
-    private func deleteMark(_ mark: ReadingMark) {
+    private func deleteMark(_ mark: ReadingMark) { _ = removeMark(mark) }
+
+    private func removeMark(_ mark: ReadingMark) -> Bool {
         let marks = book.marks.filter { $0.id != mark.id }
-        if library.change(book.id, { $0.marks = marks }) { book.marks = marks }
+        guard marks.count != book.marks.count, library.change(book.id, { $0.marks = marks }) else { return false }
+        book.marks = marks
+        return true
     }
 
     private func renameChapter(_ index: Int) {
@@ -1190,5 +1218,82 @@ struct Reader: View {
         paginationCache.removeAll()
         resetPaging()
         navigation = Navigation(target: .position(offset))
+    }
+}
+
+enum ReaderTypographySheetSizing {
+    static func contentHeight(availableHeight: CGFloat, topInset: CGFloat, bottomInset: CGFloat,
+                              accessibility: Bool) -> CGFloat {
+        let screenHeight = availableHeight + topInset + bottomInset
+        let fraction: CGFloat = accessibility ? 0.52 : 0.40
+        // Count the colored strip below the safe-area edge in the sheet's visual footprint.
+        return min(availableHeight, max(0, screenHeight * fraction - bottomInset))
+    }
+}
+
+private enum ReaderDockSymbol: View {
+    case contents, search, typography, marks, progress
+
+    var title: String {
+        switch self {
+        case .contents: return "目录"
+        case .search: return "搜索"
+        case .typography: return "排版"
+        case .marks: return "书签与笔记"
+        case .progress: return "进度"
+        }
+    }
+
+    var body: some View {
+        Canvas { context, _ in
+            let style = StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round)
+            context.stroke(outline, with: .foreground, style: style)
+        }
+        .frame(width: 24, height: 24)
+    }
+
+    private var outline: Path {
+        Path { path in
+            func line(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat) {
+                path.move(to: CGPoint(x: x1, y: y1))
+                path.addLine(to: CGPoint(x: x2, y: y2))
+            }
+            switch self {
+            case .contents:
+                path.addRoundedRect(in: CGRect(x: 4, y: 3.5, width: 16, height: 17),
+                                    cornerSize: CGSize(width: 2.6, height: 2.6))
+                line(8.5, 4, 8.5, 20)
+                line(12, 9, 16.5, 9)
+                line(12, 13, 16.5, 13)
+            case .search:
+                path.addEllipse(in: CGRect(x: 4, y: 3.5, width: 13, height: 13))
+                line(15.2, 14.8, 20.3, 20)
+                line(8, 10, 13, 10)
+            case .typography:
+                path.move(to: CGPoint(x: 3.6, y: 17))
+                path.addLine(to: CGPoint(x: 8.7, y: 5))
+                path.addLine(to: CGPoint(x: 13.8, y: 17))
+                line(5.8, 12.1, 11.6, 12.1)
+                line(16.3, 10, 21, 10)
+                line(16.3, 13.5, 21, 13.5)
+                line(16.3, 17, 21, 17)
+            case .marks:
+                path.move(to: CGPoint(x: 6.4, y: 20.5))
+                path.addLine(to: CGPoint(x: 6.4, y: 5.5))
+                path.addQuadCurve(to: CGPoint(x: 8.4, y: 3.5), control: CGPoint(x: 6.4, y: 3.5))
+                path.addLine(to: CGPoint(x: 15.6, y: 3.5))
+                path.addQuadCurve(to: CGPoint(x: 17.6, y: 5.5), control: CGPoint(x: 17.6, y: 3.5))
+                path.addLine(to: CGPoint(x: 17.6, y: 20.5))
+                path.addLine(to: CGPoint(x: 12, y: 16.8))
+                path.closeSubpath()
+                line(9.4, 8.2, 14.6, 8.2)
+            case .progress:
+                path.addArc(center: CGPoint(x: 12, y: 11.5), radius: 7.7,
+                            startAngle: .degrees(145), endAngle: .degrees(395), clockwise: false)
+                line(12, 11.5, 16.1, 7.8)
+                path.addEllipse(in: CGRect(x: 11.5, y: 11, width: 1, height: 1))
+                line(8, 20.5, 16, 20.5)
+            }
+        }
     }
 }

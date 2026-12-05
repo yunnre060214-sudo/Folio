@@ -5,9 +5,7 @@ struct ChapterRuleOptions: View {
     @Binding var pattern: String
 
     var body: some View {
-        Picker("章节规则", selection: $rule) {
-            ForEach(ChapterRule.allCases) { Text($0.rawValue).tag($0) }
-        }
+        SettingsChoice(title: "章节规则", values: ChapterRule.allCases, selection: $rule, label: \.rawValue)
         if rule == .custom {
             TextField("章节正则", text: $pattern, axis: .vertical)
                 .textInputAutocapitalization(.never)
@@ -89,6 +87,7 @@ struct ChapterRescanPanel: View {
                 }
             }
         }
+        .folioOptionHost()
         .task(id: options) {
             let request = options
             do {

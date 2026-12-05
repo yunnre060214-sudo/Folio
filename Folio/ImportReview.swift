@@ -55,6 +55,7 @@ struct ImportReview: View {
                 }
             }
         }
+        .folioOptionHost()
         .interactiveDismissDisabled()
         .task {
             let files = request.files
@@ -244,9 +245,8 @@ private struct ImportPreviewPanel: View {
             }
             if source.format != .epub {
                 Section("文本解析") {
-                    Picker("编码", selection: $options.encoding) {
-                        ForEach(TextEncoding.allCases) { Text($0.rawValue).tag($0) }
-                    }
+                    SettingsChoice(title: "编码", values: TextEncoding.allCases,
+                                   selection: $options.encoding, label: \.rawValue)
                     if let encoding = activePreview?.encoding, options.encoding == .automatic {
                         Text("检测结果 · \(encoding.rawValue)").font(.footnote)
                     }

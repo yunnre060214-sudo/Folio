@@ -25,7 +25,7 @@ struct AppearanceSettings: Codable, Equatable {
     }
 
     enum Reading: String, Codable, CaseIterable, Identifiable {
-        case appearance, white, night
+        case appearance, white, cream, sage, mist, night
 
         var id: Self { self }
 
@@ -33,7 +33,10 @@ struct AppearanceSettings: Codable, Equatable {
             switch self {
             case .appearance: return "跟随外观"
             case .white: return "白纸"
-            case .night: return "夜间模式"
+            case .cream: return "米黄"
+            case .sage: return "雾绿"
+            case .mist: return "雾蓝"
+            case .night: return "纯黑"
             }
         }
 
@@ -41,6 +44,9 @@ struct AppearanceSettings: Codable, Equatable {
             switch self {
             case .appearance: return scheme == .dark ? .dark : .white
             case .white: return .white
+            case .cream: return .cream
+            case .sage: return .sage
+            case .mist: return .mist
             case .night: return .dark
             }
         }

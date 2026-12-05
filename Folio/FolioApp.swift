@@ -18,6 +18,7 @@ struct FolioApp: App {
     var body: some Scene {
         WindowGroup {
             Shelf()
+                .folioOptionHost()
                 .environmentObject(library)
                 .tint(FolioColors.ink)
                 .folioInterfaceAppearance(library.appearance.interface)
@@ -44,6 +45,7 @@ private struct ReadingSession: Hashable {
 struct Shelf: View {
     @EnvironmentObject private var library: Library
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.folioOptions) private var options
     @FocusState private var searchFocused: Bool
     @ScaledMetric(relativeTo: .body) private var coverWidth = 103.0
     @State private var showImporter = false
@@ -54,7 +56,7 @@ struct Shelf: View {
     @State private var pendingImportFiles: [ImportFileAccess] = []
     @State private var importedBookToOpen: Book?
     @State private var readingPath: [ReadingSession] = []
-    @State private var pendingDelete: Book?
+    @State private var exportFile: ShelfExport?
     @State private var editingBook: Book?
     @State private var didAutoread = false
     @State private var openingBook = false
@@ -63,6 +65,11 @@ struct Shelf: View {
     @AppStorage("folio.activeBook") private var activeBook = ""
     @AppStorage("folio.shelf.layout") private var layout = ShelfLayout.list
     @AppStorage("folio.shelf.sort") private var sort = ShelfSort.recent
+
+    private struct ShelfExport: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
 
     private let types: [UTType] = [.plainText, .epub, .zip, UTType(filenameExtension: "md") ?? .text,
                                    UTType(filenameExtension: "markdown") ?? .text]
@@ -126,7 +133,9 @@ struct Shelf: View {
             }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: types, allowsMultipleSelection: true, onCompletion: importBooks)
-        .sheet(isPresented: $showSettings, onDismiss: presentPendingImports) { SettingsPanel() }
+        .sheet(isPresented: $showSettings, onDismiss: presentPendingImports) {
+            SettingsPanel().folioOptionHost()
+        }
         .sheet(item: $editingBook, onDismiss: presentPendingImports) { book in
             BookMetadataEditor(book: book) { title, author in
                 library.change(book.id) {
@@ -138,10 +147,8 @@ struct Shelf: View {
         .sheet(item: $importRequest, onDismiss: finishImport) { request in
             ImportReview(request: request) { importedBookToOpen = $0 }
         }
-        .confirmationDialog("删除书籍及其阅读记录？", isPresented: Binding(
-            get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
-        ), titleVisibility: .visible, presenting: pendingDelete) { item in
-            Button("删除《\(item.title)》") { library.remove(item) }
+        .sheet(item: $exportFile, onDismiss: presentPendingImports) { file in
+            ShelfShareSheet(url: file.url) { exportFile = nil }
         }
         .folioErrors(library)
         .onAppear {
@@ -158,9 +165,16 @@ struct Shelf: View {
 
     private var header: some View {
         HStack(spacing: 4) {
-            Text("Folio")
-                .font(.system(.largeTitle, design: .serif, weight: .regular))
+            Image("ShelfMark")
+                .resizable()
+                .renderingMode(.original)
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: 54, height: 54)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityLabel("Folio")
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("shelf.brand")
             Spacer()
             Button { showSettings = true } label: { FolioIcon("gearshape") }
                 .accessibilityLabel("阅读设置")
@@ -223,10 +237,13 @@ struct Shelf: View {
                 FolioIcon(layout.alternate.icon)
             }
             .accessibilityLabel("切换到\(layout.alternate.title)模式")
-            Menu {
-                Picker("排序", selection: $sort) {
-                    ForEach(ShelfSort.allCases, id: \.self) { option in Text(option.label).tag(option) }
-                }
+            Button {
+                searchFocused = false
+                options(title: "书架排序", choices: ShelfSort.allCases.map { option in
+                    FolioChoice(title: option.label, icon: option.actionIcon, isSelected: sort == option) {
+                        sort = option
+                    }
+                })
             } label: {
                 FolioIcon("arrow.up.arrow.down")
             }
@@ -294,25 +311,62 @@ struct Shelf: View {
     private func bookButton(_ book: Book) -> some View {
         let coverURL = layout == .covers && book.format == .epub ? library.coverURL(for: book.id) : nil
         let label = ShelfBookLabel(book: book, layout: layout, coverURL: coverURL)
-        return Button {
-            searchFocused = false
-            open(book)
-        } label: { label }
-        .buttonStyle(.plain)
-        .accessibilityLabel(book.title)
-        .accessibilityValue([book.author, book.format.name, label.progressLabel, book.pinned == true ? "已置顶" : ""]
-            .filter { !$0.isEmpty }.joined(separator: "，"))
-        .contextMenu {
-            Button(book.pinned == true ? "取消置顶" : "置顶") {
+        // Separate tap and long press so releasing after a long press never opens the book.
+        return label
+            .contentShape(Rectangle())
+            .gesture(
+                LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
+                    .exclusively(before: TapGesture())
+                    .onEnded { result in
+                        switch result {
+                        case .first(true): showBookActions(book)
+                        case .first(false): break
+                        case .second: openFromShelf(book)
+                        }
+                    }
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(book.title)
+            .accessibilityValue([book.author, book.format.name, label.progressLabel, book.pinned == true ? "已置顶" : ""]
+                .filter { !$0.isEmpty }.joined(separator: "，"))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { openFromShelf(book) }
+            .accessibilityAction(named: Text("书籍操作")) { showBookActions(book) }
+            .id(book.id)
+    }
+
+    private func openFromShelf(_ book: Book) {
+        searchFocused = false
+        open(book)
+    }
+
+    private func showBookActions(_ item: Book) {
+        guard readingPath.isEmpty, let book = library.book(item.id) else { return }
+        searchFocused = false
+        if openingBook { cancelOpening() }
+        var choices = [
+            FolioChoice(title: book.pinned == true ? "取消置顶" : "置顶",
+                        icon: book.pinned == true ? "pin.slash" : "pin") {
                 library.change(book.id) { $0.pinned = $0.pinned == true ? nil : true }
+            },
+            FolioChoice(title: "编辑书籍", icon: "pencil") {
+                editingBook = library.book(book.id)
             }
-            Button("编辑书籍") { editingBook = book }
-            if let original = library.originalURL(for: book) {
-                ShareLink(item: original) { Label("导出原文件", systemImage: "square.and.arrow.up") }
-            }
-            Button("删除书籍") { pendingDelete = book }
+        ]
+        if let original = library.originalURL(for: book) {
+            choices.append(FolioChoice(title: "导出原文件", icon: "square.and.arrow.up") {
+                exportFile = ShelfExport(url: original)
+            })
         }
-        .id(book.id)
+        choices.append(FolioChoice(title: "删除书籍", icon: "trash", isDestructive: true) {
+            options(title: "删除书籍及其阅读记录？", detail: book.title, choices: [
+                FolioChoice(title: "删除书籍", icon: "trash", isDestructive: true) {
+                    guard let current = library.book(book.id) else { return }
+                    library.remove(current)
+                }
+            ])
+        })
+        options(title: "书籍操作", detail: book.title, choices: choices)
     }
 
     private func open(_ book: Book, preview: Bool = false) {
@@ -363,10 +417,12 @@ struct Shelf: View {
         let files = urls.filter(\.isFileURL).map(ImportFileAccess.init)
         guard !files.isEmpty else { return }
         pendingImportFiles += files
+        options.dismiss()
         cancelOpening()
         if !readingPath.isEmpty { readingPath.removeAll() }
         else if showSettings { showSettings = false }
         else if editingBook != nil { editingBook = nil }
+        else if exportFile != nil { exportFile = nil }
         else { presentPendingImports() }
     }
 

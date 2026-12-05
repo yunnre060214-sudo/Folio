@@ -15,7 +15,7 @@ struct ReaderTypographyPanel: View {
     var done: (() -> Void)?
     let commit: () -> Void
     @State private var section = Section.text
-    @State private var confirmation: Confirmation?
+    @Environment(\.folioOptions) private var options
 
     private enum Confirmation { case reset, followDefault }
 
@@ -69,7 +69,7 @@ struct ReaderTypographyPanel: View {
                         metric("下留白", Binding($draft.bottomPadding, default: 0), in: 0...40)
                     }
                     if bookOnly == nil {
-                        Button("恢复出厂排版…") { confirmation = .reset }
+                        Button("恢复出厂排版…") { confirm(.reset) }
                             .frame(minHeight: 44)
                     }
                 }
@@ -84,37 +84,29 @@ struct ReaderTypographyPanel: View {
         .foregroundStyle(FolioColors.ink)
         .tint(FolioColors.toggle)
         .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
-        .confirmationDialog(confirmation == .followDefault ? "改用通用排版？" : "恢复出厂排版？",
-                            isPresented: Binding(get: { confirmation != nil },
-                                                 set: { if !$0 { confirmation = nil } }),
-                            titleVisibility: .visible, presenting: confirmation) { operation in
-            switch operation {
-            case .followDefault:
-                Button("舍弃本书排版，跟随通用排版") { bookOnly?.wrappedValue = false }
-            case .reset:
-                Button("恢复出厂排版") { draft = ReadingSettings(); commit() }
+    }
+
+    private func confirm(_ operation: Confirmation) {
+        let follow = operation == .followDefault
+        let detail = follow ? "本书将跟随通用设置，其他书籍不变。" :
+            (bookOnly?.wrappedValue == true ? "只重置本书的排版，不改变书签或阅读位置。" :
+                "所有跟随通用排版的书籍都将使用出厂值；独立排版的书籍不变。")
+        options(title: follow ? "改用通用排版？" : "恢复出厂排版？", detail: detail, choices: [
+            FolioChoice(title: follow ? "舍弃本书排版，跟随通用排版" : "恢复出厂排版", icon: "arrow.counterclockwise") {
+                if follow { bookOnly?.wrappedValue = false }
+                else { draft = ReadingSettings(); commit() }
             }
-            Button("取消", role: .cancel) {}
-        } message: { operation in
-            if operation == .followDefault {
-                Text("本书将跟随通用设置，其他书籍不变。")
-            } else if bookOnly?.wrappedValue == true {
-                Text("只重置本书的排版，不改变书签或阅读位置。")
-            } else {
-                Text("所有跟随通用排版的书籍都将使用出厂值；独立排版的书籍不变。")
-            }
-        }
+        ])
     }
 
     private func scopeMenu(_ scope: Binding<Bool>) -> some View {
-        Menu {
-            if scope.wrappedValue {
-                Button("改用通用排版…") { confirmation = .followDefault }
-            } else {
-                Button("仅为本书调整") { scope.wrappedValue = true }
-            }
-            Divider()
-            Button("恢复出厂排版…") { confirmation = .reset }
+        Button {
+            let scopeChoice = scope.wrappedValue
+                ? FolioChoice(title: "改用通用排版…", icon: "books.vertical") { confirm(.followDefault) }
+                : FolioChoice(title: "仅为本书调整", icon: "book") { scope.wrappedValue = true }
+            options(title: "排版应用范围", choices: [
+                scopeChoice, FolioChoice(title: "恢复出厂排版…", icon: "arrow.counterclockwise") { confirm(.reset) }
+            ])
         } label: {
             HStack(spacing: 4) {
                 Text(scope.wrappedValue ? "仅本书" : "通用排版")
@@ -124,6 +116,7 @@ struct ReaderTypographyPanel: View {
             .frame(minHeight: 44)
         }
         .foregroundStyle(FolioColors.ink)
+        .buttonStyle(.plain)
         .accessibilityLabel("排版应用范围")
         .accessibilityValue(scope.wrappedValue ? "仅本书" : "通用排版")
         .accessibilityIdentifier("typography.scope")
@@ -190,26 +183,37 @@ struct ReaderTypographyPanel: View {
 
     private func choice<T: Hashable>(_ title: String, _ values: [T], _ value: Binding<T>,
                                      label: @escaping (T) -> String) -> some View {
-        Menu {
-            Picker(title, selection: immediate(value)) {
-                ForEach(values, id: \.self) { option in Text(label(option)).tag(option) }
-            }
+        Button {
+            options(title: title, choices: values.map { option in
+                FolioChoice(title: label(option), isSelected: option == value.wrappedValue) {
+                    immediate(value).wrappedValue = option
+                }
+            })
         } label: { menuLabel(title, label(value.wrappedValue)) }
+        .buttonStyle(.plain)
         .accessibilityLabel(title)
         .accessibilityValue(label(value.wrappedValue))
     }
 
     private var fontMenu: some View {
         let selected = fonts.first { $0.name == draft.fontName }?.label ?? ReadingSettings.systemFontLabel
-        return Menu {
-            Picker("字体", selection: immediate($draft.fontName)) {
-                Text(ReadingSettings.systemFontLabel).tag(ReadingSettings.systemFontName)
-                ForEach(fonts) { face in Text(face.label).tag(face.name) }
+        return Button {
+            let system = FolioChoice(title: ReadingSettings.systemFontLabel,
+                                     isSelected: draft.fontName == ReadingSettings.systemFontName) {
+                immediate($draft.fontName).wrappedValue = ReadingSettings.systemFontName
             }
-            Divider()
-            Button("导入字体文件", action: importFont)
-            if !fonts.isEmpty { Button("管理已导入字体", action: manageFonts) }
+            var choices: [FolioChoice] = [system] + fonts.map { face in
+                FolioChoice(title: face.label, isSelected: draft.fontName == face.name) {
+                    immediate($draft.fontName).wrappedValue = face.name
+                }
+            }
+            choices.append(FolioChoice(title: "导入字体文件", icon: "plus", action: importFont))
+            if !fonts.isEmpty {
+                choices.append(FolioChoice(title: "管理已导入字体", icon: "textformat", action: manageFonts))
+            }
+            options(title: "字体", choices: choices)
         } label: { menuLabel("字体", selected) }
+        .buttonStyle(.plain)
         .accessibilityLabel("字体")
         .accessibilityValue(selected)
     }
