@@ -4,12 +4,42 @@ import Foundation
 /// A UI-test launch uses its own temporary shelf, never the application's stored books.
 /// This code and fixture are excluded from release builds and physical devices.
 @MainActor enum ReaderTestLibrary {
+    private static let sessionID: UUID? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: "-folio-test-session"), flag + 1 < arguments.count else { return nil }
+        return UUID(uuidString: arguments[flag + 1])
+    }()
+
+    static let shelfDefaults: UserDefaults = {
+        let defaults = UserDefaults(suiteName: "Folio-UIShelf-" + (sessionID ?? UUID()).uuidString)!
+        if ProcessInfo.processInfo.arguments.contains("-folio-test-shelf-covers") {
+            defaults.set("covers", forKey: "folio.shelf.layout")
+        }
+        return defaults
+    }()
+
     static func make() -> Library {
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Folio-UI-" + UUID().uuidString, isDirectory: true)
+            .appendingPathComponent("Folio-UI-" + (sessionID ?? UUID()).uuidString, isDirectory: true)
+        if sessionID != nil, FileManager.default.fileExists(atPath: root.appendingPathComponent("library.json").path) {
+            return Library(root: root)
+        }
         let document: BookDocument
         let position: Int
-        if ProcessInfo.processInfo.arguments.contains("-folio-test-chapter-history") {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-folio-test-long-directory") {
+            var chapters: [Chapter] = []
+            var text = ""
+            var start = 0
+            for index in 0..<90 {
+                let body = "章节测试正文 \(index)。\n"
+                chapters.append(Chapter(start: start, bodyStart: start, number: "", title: "目录章节 \(index)", opensPage: true))
+                text += body
+                start += body.utf16.count
+            }
+            document = BookDocument(text: text, chapters: chapters)
+            position = chapters[45].start
+        } else if arguments.contains("-folio-test-chapter-history") {
             let first = "前一章：这里没有在本机打开。\n"
             let second = "当前章：这句话很短，能完整显示在一页。\n"
             let third = "最后一章：这不是当前页。"
@@ -26,13 +56,24 @@ import Foundation
             document = BookDocument(text: text, chapters: [chapter])
             position = 0
         }
-        let book = Book(id: UUID().uuidString, title: "排版测试用书", author: "", format: .txt,
-                        length: document.text.utf16.count, position: position)
+        let books: [Book]
+        if arguments.contains("-folio-test-multi-shelf") {
+            books = (0..<36).map { index in
+                var book = Book(id: "fixture-\(index)", title: String(format: "Shelf %02d", index), author: "FolioTest",
+                                format: .txt, length: document.text.utf16.count, position: position)
+                book.opened = Date(timeIntervalSince1970: Double(36 - index))
+                return book
+            }
+        } else {
+            books = [Book(id: UUID().uuidString, title: "排版测试用书", author: "", format: .txt,
+                          length: document.text.utf16.count, position: position)]
+        }
         do {
             let docs = root.appendingPathComponent("Books", isDirectory: true)
             try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
-            try JSONEncoder().encode(document).write(to: docs.appendingPathComponent(book.id + ".json"))
-            try JSONEncoder().encode([book]).write(to: root.appendingPathComponent("library.json"))
+            let data = try JSONEncoder().encode(document)
+            for book in books { try data.write(to: docs.appendingPathComponent(book.id + ".json")) }
+            try JSONEncoder().encode(books).write(to: root.appendingPathComponent("library.json"))
         } catch {
             preconditionFailure("Unable to create isolated reader UI fixture: \(error)")
         }

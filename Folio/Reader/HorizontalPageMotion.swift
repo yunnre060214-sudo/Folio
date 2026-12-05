@@ -13,13 +13,32 @@ struct PageSpring {
     private let initialVelocity: CGFloat
     private let frequency: CGFloat
 
-    init(from sample: PageMotionSample, to target: CGFloat) {
+    init(from sample: PageMotionSample, to target: CGFloat, limits: ClosedRange<CGFloat>? = nil) {
         self.target = target
         displacement = sample.position - target
-        initialVelocity = sample.velocity
-        // A very fast release near the target needs a faster response to stop without overshoot.
-        let towardTarget = sample.velocity * (displacement > 0 ? -1 : 1)
-        frequency = max(31, towardTarget / max(abs(displacement), 0.5))
+        let springFrequency: CGFloat = 31
+        guard displacement != 0 else {
+            initialVelocity = 0
+            frequency = springFrequency
+            return
+        }
+        let direction: CGFloat = displacement > 0 ? -1 : 1
+        let towardTarget = sample.velocity * direction
+        if towardTarget >= 0 {
+            initialVelocity = sample.velocity
+            // Match the release speed without crossing the destination.
+            frequency = max(springFrequency, towardTarget / abs(displacement))
+        } else {
+            frequency = springFrequency
+            if let limits {
+                // For a reversal, the maximum excursion away from the target is bounded by
+                // |v|/(e * frequency). Keep full momentum when there's room in mounted pages.
+                let room = direction > 0 ? sample.position - limits.lowerBound : limits.upperBound - sample.position
+                initialVelocity = -direction * min(-towardTarget, max(0, room) * exp(CGFloat(1)) * springFrequency)
+            } else {
+                initialVelocity = sample.velocity
+            }
+        }
     }
 
     func sample(at elapsed: TimeInterval) -> PageMotionSample {
@@ -45,6 +64,7 @@ enum PageDragPhysics {
     }
 
     static func landingPage(from anchor: Int, position: CGFloat, velocity: CGFloat, width: CGFloat) -> Int {
+        guard width.isFinite, width > 0, position.isFinite, velocity.isFinite else { return anchor }
         let rate: CGFloat = 0.998
         let projected = position + velocity / 1_000 * rate / (1 - rate)
         let relative = (projected / width - CGFloat(anchor)).rounded()
@@ -56,6 +76,7 @@ enum PageDragPhysics {
         let edge = min(bounds.upperBound, max(bounds.lowerBound, position))
         let excess = position - edge
         let extent = width * 0.16
+        guard extent > 0, extent.isFinite else { return (edge, 0) }
         let scale = extent / (extent + abs(excess))
         // Velocity is the derivative of the displacement with respect to the finger's position.
         return (edge + excess * scale, scale * scale)
@@ -96,6 +117,7 @@ final class HorizontalPageMotion {
         let target: CGFloat
         let velocity: CGFloat
         let required: ClosedRange<Int>
+        let limits: ClosedRange<CGFloat>?
         let completion: () -> Void
     }
 
@@ -174,9 +196,9 @@ final class HorizontalPageMotion {
     }
 
     func settle(at target: CGFloat, velocity: CGFloat, requiring slots: ClosedRange<Int>,
-                completion: @escaping () -> Void) {
+                limits: ClosedRange<CGFloat>? = nil, completion: @escaping () -> Void) {
         stop()
-        let landing = Landing(target: target, velocity: velocity, required: slots, completion: completion)
+        let landing = Landing(target: target, velocity: velocity, required: slots, limits: limits, completion: completion)
         if slots.allSatisfy(mounted.contains) {
             start(landing)
         } else {
@@ -193,8 +215,10 @@ final class HorizontalPageMotion {
             landing.completion()
             return
         }
-        velocity = landing.velocity
-        let spring = PageSpring(from: PageMotionSample(position: position, velocity: velocity), to: landing.target)
+        let travel = min(position, landing.target)...max(position, landing.target)
+        let spring = PageSpring(from: PageMotionSample(position: position, velocity: landing.velocity),
+                                to: landing.target, limits: landing.limits ?? travel)
+        velocity = spring.sample(at: 0).velocity
         running = (spring, CACurrentMediaTime(), landing.completion)
         trace = ReadingTrace.signposter.beginInterval("Horizontal Page Settle")
         startDisplayLink()
@@ -207,10 +231,21 @@ final class HorizontalPageMotion {
         }
         let target = FrameTarget(owner: self)
         let displayLink = CADisplayLink(target: target, selector: #selector(FrameTarget.tick(_:)))
-        // A hint, not a requirement: refresh rate remains device/system controlled.
-        displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+        configureFrameRate(displayLink)
         displayLink.add(to: .main, forMode: .common)
         link = displayLink
+    }
+
+    private func configureFrameRate(_ displayLink: CADisplayLink) {
+        // A hint, not a requirement: the device/system still controls the refresh rate.
+        let process = ProcessInfo.processInfo
+        let constrained = process.isLowPowerModeEnabled ||
+            process.thermalState == .serious || process.thermalState == .critical
+        let maximum: Float = constrained ? 60 : 120
+        let range = displayLink.preferredFrameRateRange
+        if range.minimum != 30 || range.maximum != maximum || range.preferred != maximum {
+            displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: maximum, preferred: maximum)
+        }
     }
 
     private func tick(_ frame: CADisplayLink) {

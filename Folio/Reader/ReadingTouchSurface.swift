@@ -117,7 +117,14 @@ struct ReadingTouchSurface<Content: View>: UIViewControllerRepresentable {
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
+            reportMountedPages()
             submitReadablePage()
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            motion.didMount([])
+            submitted = nil
         }
 
         func update(pages: [ReadingSurfacePage<Content>], pinned: Bool) {
@@ -174,7 +181,7 @@ struct ReadingTouchSurface<Content: View>: UIViewControllerRepresentable {
         }
 
         private func reportMountedPages() {
-            motion.didMount(pinned || view.bounds.isEmpty ? [] : availableSlots)
+            motion.didMount(pinned || view.window == nil || view.bounds.isEmpty ? [] : availableSlots)
         }
 
         private func submitReadablePage() {
@@ -198,6 +205,7 @@ struct ReadingTouchSurface<Content: View>: UIViewControllerRepresentable {
         func disconnect() {
             // A paused display link stays retained by the run loop unless invalidated.
             motion.stop()
+            motion.didMount([])
             motion.positionChanged = nil
         }
 
@@ -234,7 +242,10 @@ struct ReadingTouchSurface<Content: View>: UIViewControllerRepresentable {
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
             super.touchesBegan(touches, with: event)
             guard tracked == nil, touches.count == 1, let touch = touches.first else {
-                if let tracked { send(.cancelled, for: tracked) }
+                if let tracked {
+                    self.tracked = nil
+                    send(.cancelled, for: tracked)
+                }
                 state = .failed
                 return
             }
@@ -252,13 +263,17 @@ struct ReadingTouchSurface<Content: View>: UIViewControllerRepresentable {
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
             super.touchesEnded(touches, with: event)
-            if let tracked, touches.contains(tracked) { send(.ended, for: tracked) }
+            guard let tracked, touches.contains(tracked) else { return }
+            self.tracked = nil
+            send(.ended, for: tracked, history: event.coalescedTouches(for: tracked) ?? [])
             state = .failed
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
             super.touchesCancelled(touches, with: event)
-            if let tracked, touches.contains(tracked) { send(.cancelled, for: tracked) }
+            guard let tracked, touches.contains(tracked) else { return }
+            self.tracked = nil
+            send(.cancelled, for: tracked)
             state = .failed
         }
 

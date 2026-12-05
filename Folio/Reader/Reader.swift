@@ -45,6 +45,7 @@ struct Reader: View {
         let interruptedVelocity: CGFloat
         var axis: Axis?
         var selectedEndpoint = false
+        var ownedByTextSelection = false
         var velocity = PageDragVelocity()
 
         init(time: TimeInterval, start: CGFloat, interruptedPage: Int?, interruptedVelocity: CGFloat) {
@@ -59,6 +60,7 @@ struct Reader: View {
         let geometry: PageGeometry
         let editing: Bool
         let navigation: Navigation?
+        let attempt: Int
         let documentRevision: Int
         let active: Bool
     }
@@ -132,8 +134,12 @@ struct Reader: View {
     @State private var landingPage: PositionedPage?
     @State private var pagingTouch: PagingTouch?
     @State private var navigation: Navigation?
+    @State private var failedLayout: LayoutRequest?
+    @State private var layoutAttempt = 0
     @State private var documentRevision = 0
     @State private var displayedRevision = 0
+    @State private var constrainedPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var shedSpeculation = false
     private let paginationCache: PaginationCache
     private let content: ReadingContent
     private var source: NSString { content.source }
@@ -143,7 +149,9 @@ struct Reader: View {
     init(book: Book, content: ReadingContent, cache: PaginationCache, preview: Bool) {
         _book = State(initialValue: book)
         _document = State(initialValue: content.document)
-        _position = State(initialValue: book.position)
+        let progress = ReadingProgress(source: content.source)
+        _position = State(initialValue: progress.aligned(book.position))
+        _positionBeforeJump = State(initialValue: book.returnPosition.map(progress.aligned))
         _panel = State(initialValue: preview ? .directory : nil)
         self.content = content
         self.paginationCache = cache
@@ -162,7 +170,7 @@ struct Reader: View {
                                         topInset: proxy.safeAreaInsets.top, bottomInset: proxy.safeAreaInsets.bottom,
                                         settings: settings, footerSpace: 55, editorialFaces: library.editorialFaces)
             let layout = LayoutRequest(geometry: geometry, editing: editingTypography, navigation: navigation,
-                                       documentRevision: documentRevision, active: scenePhase == .active)
+                                       attempt: layoutAttempt, documentRevision: documentRevision, active: scenePhase == .active)
             let preload = preloadRequest(geometry: geometry, editing: editingTypography)
             let chapterExposure = settledChapterExposure(geometry: geometry)
 
@@ -175,10 +183,12 @@ struct Reader: View {
                 }
                 .overlay(alignment: .topTrailing) { bookmarkPullIndicator }
                 .overlay {
-                    if pagination == nil { ProgressView().accessibilityLabel("正在排版") }
+                    if pagination == nil && failedLayout == nil { ProgressView().accessibilityLabel("正在排版") }
                 }
                 .overlay(alignment: .bottom) {
-                    if crossPageSelection != nil {
+                    if let failedLayout, !editingTypography {
+                        layoutRetryBar(failedLayout)
+                    } else if crossPageSelection != nil {
                         crossPageBar
                     } else if editingTypography {
                         typographyPanel
@@ -186,8 +196,6 @@ struct Reader: View {
                             .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
                     } else if controls {
                         bottomBar
-                    } else if positionBeforeJump != nil {
-                        returnBar(paper: paper)
                     }
                 }
                 .background(Color(uiColor: paper.background).ignoresSafeArea())
@@ -207,28 +215,36 @@ struct Reader: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 saveTypography()
-                finishPendingPage()
+                cancelTransientPaging()
                 paginationCache.cancelWork()
                 library.flushReadingActivity()
+            } else {
+                library.retryReadingCheckpointIfNeeded()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            constrainedPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            if constrainedPower { paginationCache.cancelSpeculation() }
+            prepareNearbyPages()
         }
         .onChange(of: slidesWithFinger) { _, enabled in
             if case .turn = navigation?.target { navigation = nil }
-            finishPendingPage()
+            cancelTransientPaging()
             if enabled { prepareNearbyPages() }
         }
         .onDisappear {
             saveTypography()
-            finishPendingPage()
+            cancelTransientPaging()
             paginationCache.cancelWork()
             library.flushReadingActivity()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            shedSpeculation = true
+            paginationCache.cancelSpeculation()
             paginationCache.purgeLayouts()
-            if pagination != nil, navigation == nil {
-                paginationCache.cancelWork()
-                prepareNearbyPages()
-            }
+            // Release hosted neighbors as well as cached TextKit layouts. Leave an explicit
+            // jump/reflow running so a memory warning cannot strand it behind a spinner.
+            if navigation == nil { resetPaging() }
         }
         .fileImporter(isPresented: $importingFont, allowedContentTypes: [
             UTType(filenameExtension: "ttf") ?? .font,
@@ -316,20 +332,23 @@ struct Reader: View {
                                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
         }
         return ReadingTouchSurface(motion: pageMotion, pinned: preview, pages: pages) { input in
-            guard editing || (!preview && pagination?.geometry == geometry && displayedRevision == documentRevision) else { return }
+            if input.phase == .cancelled {
+                cancelTransientPaging()
+                return
+            }
+            guard scenePhase == .active, editing || (!preview && pagination?.geometry == geometry &&
+                 displayedRevision == documentRevision) else { return }
             switch input.phase {
             case .began, .moved: updatePagingTouch(input, geometry: geometry, preview: editing)
             case .ended: endPagingTouch(input, geometry: geometry, preview: editing)
-            case .cancelled:
-                pagingTouch = nil
-                clearBookmarkPull()
-                settleNearCurrentPage(width: geometry.width)
+            case .cancelled: break
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay {
             if !controls && !editing && !preview && crossPageSelection == nil, let currentPage {
-                pageFooter(currentPage.layout, index: currentPage.index, paper: paper)
+                pageFooter(currentPage.layout, index: currentPage.index, paper: paper,
+                           waiting: navigation != nil || currentPage.layout.geometry != geometry)
             }
         }
     }
@@ -385,7 +404,12 @@ struct Reader: View {
                          pagingTouch?.selectedEndpoint = true
                          crossPageSelection?.endpoint = pagination.sourceSelection(on: index, range: range)
                      },
-                     selectionChanged: { if isActive(), crossPageSelection == nil { selection = $0 } })
+                     selectionChanged: { selected in
+                         if isActive(), crossPageSelection == nil {
+                             selection = selected
+                             if selected { pagingTouch?.ownedByTextSelection = true }
+                         }
+                     })
                 .frame(width: bodySize.width, height: bodySize.height)
                 .offset(x: geometry.leftMargin, y: bodyTop)
         }
@@ -394,35 +418,46 @@ struct Reader: View {
         .accessibilityAction(named: Text("上一页")) { if isActive() { turn(-1) } }
     }
 
-    private func pageFooter(_ pagination: Pagination, index: Int, paper: ReadingSettings.Paper) -> some View {
-        HStack(spacing: 6) {
-            let progress = book.progress.formatted(.percent.precision(.fractionLength(0)))
-            if positionBeforeJump == nil || bookmarkOnPage == nil {
-                Text(progress).accessibilityLabel("全书进度 \(progress)")
+    private func pageFooter(_ pagination: Pagination, index: Int, paper: ReadingSettings.Paper, waiting: Bool) -> some View {
+        let progress = book.progress.formatted(.percent.precision(.fractionLength(0)))
+        return HStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text(progress)
+                    .accessibilityLabel("全书进度 \(progress)")
                     .accessibilityIdentifier("reader.progress")
-            }
-            if let mark = bookmarkOnPage {
-                Button { deleteMark(mark) } label: {
-                    Image(systemName: "bookmark.fill")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    .fixedSize()
+                if let mark = bookmarkOnPage {
+                    Button { deleteMark(mark) } label: {
+                        Image(systemName: "bookmark.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("移除本页书签")
+                    .accessibilityIdentifier("reader.pageBookmark")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("移除本页书签")
-                .accessibilityIdentifier("reader.pageBookmark")
             }
-            Spacer()
-            if pagination.isComplete {
-                Text("\(index + 1) / \(pagination.pages.count)")
-                    .accessibilityLabel("本章第 \(index + 1) 页，共 \(pagination.pages.count) 页")
-            } else {
-                Text("第 \(index + 1) 页").accessibilityLabel("本章第 \(index + 1) 页")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if waiting {
+                ReaderLayoutWait()
+            } else if positionBeforeJump != nil {
+                returnBar(paper: paper)
             }
+            Group {
+                if pagination.isComplete {
+                    Text("\(index + 1) / \(pagination.pages.count)")
+                        .accessibilityLabel("本章第 \(index + 1) 页，共 \(pagination.pages.count) 页")
+                } else {
+                    Text("第 \(index + 1) 页").accessibilityLabel("本章第 \(index + 1) 页")
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .accessibilityIdentifier("reader.chapterPage")
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .font(.system(size: 12).monospacedDigit())
         .foregroundStyle(Color(uiColor: paper.ink))
-        .padding(.leading, positionBeforeJump == nil ? pagination.geometry.leftMargin : 18)
-        .padding(.trailing, positionBeforeJump == nil ? pagination.geometry.rightMargin : 18)
+        // Footer anchors never change when a bookmark or return action appears.
+        .padding(.horizontal, 16)
         .frame(height: 44)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
@@ -474,7 +509,7 @@ struct Reader: View {
             dockButton(.contents) { open(.directory) }
             dockButton(.search) { open(.search) }
             dockButton(.typography) {
-                if landingPage != nil { finishPendingPage() }
+                cancelTransientPaging()
                 withAnimation(typographyAnimation) {
                     typographyDraft = activeSettings
                     typographyOpen = true
@@ -500,6 +535,31 @@ struct Reader: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(icon.title)
+    }
+
+    private func layoutRetryBar(_ failed: LayoutRequest) -> some View {
+        HStack(spacing: 12) {
+            Text("本页未能排版").font(.footnote)
+            Spacer()
+            Button("返回书架") { dismiss() }
+                .accessibilityIdentifier("reader.layout.back")
+            Button("重试") {
+                #if DEBUG && targetEnvironment(simulator)
+                paginationCache.unblockTestLayout()
+                #endif
+                self.failedLayout = nil
+                navigation = failed.navigation
+                layoutAttempt += 1
+            }
+            .accessibilityIdentifier("reader.layout.retry")
+        }
+        .font(.callout.weight(.medium))
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .frame(height: toolbarHeight)
+        .foregroundStyle(FolioColors.ink)
+        .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) { ReaderChromeRule() }
     }
 
     private var crossPageBar: some View {
@@ -533,7 +593,7 @@ struct Reader: View {
         .padding(.horizontal, 12)
         .frame(height: toolbarHeight)
         .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) { Rectangle().fill(FolioColors.rule).frame(height: 1) }
+        .overlay(alignment: .top) { ReaderChromeRule() }
     }
 
     private func returnBar(paper: ReadingSettings.Paper) -> some View {
@@ -547,7 +607,7 @@ struct Reader: View {
                     .contentShape(Rectangle())
             }
             .disabled(navigation?.history == .clear)
-            Button { positionBeforeJump = nil } label: {
+            Button(action: dismissReturnPoint) {
                 Image(systemName: "xmark")
                     .font(.system(size: 12, weight: .medium))
                     .frame(width: 44, height: 44)
@@ -592,10 +652,29 @@ struct Reader: View {
     private func updateLayout(_ request: LayoutRequest) async {
         let geometry = request.geometry
         guard !Task.isCancelled, request.active, geometry.width > 100, geometry.height > 200 else { return }
+        if let failure = failedLayout {
+            if request.navigation == nil, !request.editing, failure.attempt == request.attempt,
+               failure.documentRevision == request.documentRevision {
+                // An initial error should stay visible through changing safe-area geometry
+                // or a background/foreground cycle until the user asks to try again.
+                if pagination == nil || failure.geometry == geometry { return }
+            }
+            failedLayout = nil
+        }
         let sameLayout = pagination?.geometry == geometry && displayedRevision == request.documentRevision
         if sameLayout && request.navigation == nil {
             typographyPreview = nil
+            if movingPages.isEmpty { prepareNearbyPages() }
             return
+        }
+        if !sameLayout, pagination != nil {
+            // A spring belongs to the old geometry. Its completion cannot advance the
+            // canonical location while the new page is being laid out around that location.
+            resetPaging()
+            if case .turn = request.navigation?.target {
+                navigation = nil
+                return
+            }
         }
         if request.editing {
             paginationCache.cancelWork()
@@ -635,9 +714,17 @@ struct Reader: View {
         let next: Pagination?
         if sameLayout, chapterIndex == index, let pagination, pagination.covers(goal) { next = pagination }
         else { next = await prepareChapter(index, geometry: geometry, priority: .userInitiated, goal: goal) }
-        guard let next, !Task.isCancelled, navigation == request.navigation,
+        guard !Task.isCancelled, navigation == request.navigation, request.attempt == layoutAttempt,
               !typographyOpen, activeSettings == geometry.settings, scenePhase == .active,
               documentRevision == request.documentRevision else { return }
+        guard let next else {
+            // Never strand the reader behind a spinner after an independently cancelled
+            // worker or a failed layout. Retry must replay the original destination.
+            failedLayout = request
+            navigation = nil
+            resetPaging()
+            return
+        }
         typographyPreview = nil
         navigation = nil
         if sameLayout, case .turn(_, let page, let direction, let slot) = request.navigation?.target {
@@ -658,23 +745,30 @@ struct Reader: View {
         }
 
         let targetPage = next.page(containing: offset)
-        let changedPage = chapterIndex != index || pageIndex != targetPage
+        if let jump = request.navigation {
+            let origin: Int?
+            switch jump.history {
+            case .remember: origin = positionBeforeJump ?? (offset == position ? nil : position)
+            case .clear: origin = nil
+            case .keep: origin = positionBeforeJump
+            }
+            // Commit explicit navigation as a single transaction before changing the visible
+            // page. An unavailable store must not leave a different destination on screen.
+            if book.position != offset || positionBeforeJump != origin {
+                guard library.setReadingExcursion(book.id, position: offset, returnPosition: origin) else { return }
+            }
+            positionBeforeJump = origin
+            book.returnPosition = origin
+            book.position = offset
+            position = offset
+            searchMatch = jump.searchMatch
+        }
         resetPaging()
         displayedRevision = request.documentRevision
         chapterIndex = index
         pageIndex = targetPage
         pagination = next
         selection = false
-        if let request = request.navigation {
-            switch request.history {
-            case .remember:
-                if changedPage && positionBeforeJump == nil { positionBeforeJump = position }
-            case .clear: positionBeforeJump = nil
-            case .keep: break
-            }
-            searchMatch = request.searchMatch
-            persist(offset)
-        }
         prepareNearbyPages()
     }
 
@@ -819,10 +913,11 @@ struct Reader: View {
 
     private var slidesWithFinger: Bool { turnStyle == .slide && !reduceMotion }
 
-    private let nearbyPageCount = 2
+    private var nearbyPageCount: Int { constrainedPower || shedSpeculation ? 1 : 2 }
 
     private func prepareNearbyPages() {
-        guard slidesWithFinger, let currentPage, pagingTouch == nil, landingPage == nil else { return }
+        guard scenePhase == .active, !shedSpeculation, slidesWithFinger,
+              let currentPage, pagingTouch == nil, landingPage == nil else { return }
         func neighbors(_ direction: Int) -> [PositionedPage] {
             var page = currentPage
             var pages: [PositionedPage] = []
@@ -898,14 +993,16 @@ struct Reader: View {
     private func updatePagingTouch(_ value: ReadingTouch, geometry: PageGeometry, preview: Bool) {
         let time = value.time
         if pagingTouch == nil {
+            guard value.phase == .began else { return }
             if case .turn = navigation?.target { navigation = nil }
             let interrupted = landingPage?.number
             let velocity = pageMotion.stop()
             pagingTouch = PagingTouch(time: time, start: pageMotion.position, interruptedPage: interrupted,
                                       interruptedVelocity: velocity)
+            pagingTouch?.ownedByTextSelection = selection
             landingPage = nil
         }
-        guard let touch = pagingTouch, !touch.selectedEndpoint else { return }
+        guard let touch = pagingTouch, !touch.selectedEndpoint, !touch.ownedByTextSelection else { return }
         let x = value.translation.width
         let y = value.translation.height
         for sample in value.history { touch.velocity.record(-sample.horizontalTranslation, at: sample.time) }
@@ -934,8 +1031,8 @@ struct Reader: View {
         guard let touch = pagingTouch else { return }
         pagingTouch = nil
         clearBookmarkPull()
-        guard !selection, !touch.selectedEndpoint, geometry.width > 0, geometry.height > 0 else {
-            settleNearCurrentPage(width: geometry.width)
+        guard !selection, !touch.ownedByTextSelection, !touch.selectedEndpoint, geometry.width > 0, geometry.height > 0 else {
+            cancelTransientPaging()
             return
         }
 
@@ -1017,18 +1114,18 @@ struct Reader: View {
         let position = pageMotion.position
         let target = CGFloat(page.number) * width
         let visible = Int(floor(position / width))
-        if velocity * (target - position) < 0 {
-            _ = trackPage(visible + (velocity < 0 ? -1 : 2))
-        }
         _ = trackPage(page.number - nearbyPageCount)
         _ = trackPage(page.number + nearbyPageCount)
         let displayed = (min(visible, page.number) - nearbyPageCount)...(max(visible + 1, page.number) + nearbyPageCount)
         movingPages.removeAll { !displayed.contains($0.number) }
         let first = movingPages.first?.number ?? page.number
         let last = movingPages.last?.number ?? page.number
-        let required = max(first, min(visible, page.number) - 1)...min(last, max(visible + 1, page.number) + 1)
+        let required = max(first, min(visible, page.number))...min(last, max(visible + 1, page.number))
         landingPage = page
-        pageMotion.settle(at: target, velocity: velocity, requiring: required) { finishLanding(on: page, width: width) }
+        let motionLimits = (CGFloat(required.lowerBound) * width)...(CGFloat(required.upperBound) * width)
+        pageMotion.settle(at: target, velocity: velocity, requiring: required, limits: motionLimits) {
+            finishLanding(on: page, width: width)
+        }
     }
 
     private func turn(_ direction: Int, from reference: Int? = nil, velocity: CGFloat? = nil) {
@@ -1066,10 +1163,9 @@ struct Reader: View {
         prepareNearbyPages()
     }
 
-    private func finishPendingPage() {
-        let pending = landingPage
+    private func cancelTransientPaging() {
+        if case .turn = navigation?.target { navigation = nil }
         resetPaging()
-        if let pending, pending.id != currentPage?.id { activate(pending.location, feedback: false) }
     }
 
     private func resetPaging() {
@@ -1090,12 +1186,20 @@ struct Reader: View {
             self.searchMatch = nil
         }
         persist(target.id)
+        failedLayout = nil
+        shedSpeculation = false
         selection = false
         if turnHaptics && feedback { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
     }
 
     private func jump(_ offset: Int) {
         move(to: ReadingProgress(source: source).aligned(offset), history: .remember)
+    }
+
+    private func dismissReturnPoint() {
+        guard library.setReadingExcursion(book.id, position: position, returnPosition: nil) else { return }
+        positionBeforeJump = nil
+        book.returnPosition = nil
     }
 
     private func returnToPreviousPosition() {
@@ -1108,7 +1212,7 @@ struct Reader: View {
         panel = nil
         controls = false
         crossPageSelection = nil
-        finishPendingPage()
+        cancelTransientPaging()
         navigation = Navigation(target: .position(min(max(0, offset), max(0, source.length - 1))),
                                 history: history, searchMatch: searchMatch)
     }
@@ -1134,7 +1238,8 @@ struct Reader: View {
     }
 
     private func preloadRequest(geometry: PageGeometry, editing: Bool) -> PreloadRequest? {
-        guard !editing, navigation == nil, scenePhase == .active, let pagination, pagination.geometry == geometry,
+        guard !editing, navigation == nil, scenePhase == .active, !constrainedPower, !shedSpeculation,
+              let pagination, pagination.geometry == geometry,
               displayedRevision == documentRevision else { return nil }
         let page = !pagination.isComplete && pageIndex + 3 >= pagination.pages.count ? pagination.pages.count + 2 : nil
         return PreloadRequest(chapter: chapterIndex, pageToExtend: page, geometry: geometry, documentRevision: documentRevision)
@@ -1276,6 +1381,30 @@ struct Reader: View {
         paginationCache.removeAll()
         resetPaging()
         navigation = Navigation(target: .position(offset))
+    }
+}
+
+/// Only slow foreground transitions earn a status; preserve the previously readable page.
+private struct ReaderLayoutWait: View {
+    @State private var visible = false
+    var body: some View {
+        ZStack {
+            if visible {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text("正在排版").font(.caption2)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("正在排版")
+            }
+        }
+        .frame(width: 76, height: 32)
+        .allowsHitTesting(false)
+        .task {
+            do { try await Task.sleep(for: .milliseconds(350)) }
+            catch { return }
+            visible = true
+        }
     }
 }
 

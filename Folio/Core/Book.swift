@@ -144,6 +144,8 @@ struct Book: Identifiable, Codable, Equatable {
     var pinned: Bool?
     var sourceDigest: String?
     var chapterReadCoverage: ChapterReadCoverage?
+    /// Canonical UTF-16 location before a temporary navigation away from the text.
+    var returnPosition: Int? = nil
 
     var progress: Double {
         min(1, Double(max(position, 0)) / Double(max(length - 1, 1)))

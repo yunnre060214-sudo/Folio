@@ -9,7 +9,7 @@ struct SettingsPanel: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 22) {
+                VStack(spacing: FolioDesign.panelSpacing) {
                     ReadingNavigationControls()
                     SettingsGroup(title: "阅读背景", detail: "只改变正文纸色，应用于所有书籍。选定纸色后，切换界面外观不会改变它。") {
                         ReadingPaperPicker(selection: Binding(
@@ -33,10 +33,12 @@ struct SettingsPanel: View {
                             }
                         }
                         SettingsGroup(title: "关于") {
-                            Link(destination: URL(string: "https://github.com/yunnre060214-sudo/Folio/releases/latest")!) {
+                            NavigationLink {
+                                ReleaseInformation()
+                            } label: {
                                 SettingsRowLabel(title: "版本与更新",
                                                  value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-                                                 disclosure: "arrow.up.right")
+                                                 disclosure: "chevron.right")
                             }
                         }
                     }
@@ -167,15 +169,24 @@ struct DirectoryPanel: View {
     let update: ([Chapter]) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.folioOptions) private var options
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AccessibilityFocusState private var focusedChapter: Int?
     @State private var editing = false
     @State private var query = ""
     @State private var matches: [Int] = []
     @State private var completedSearch: SearchRequest?
     @State private var maintenance: Maintenance?
+    @State private var locateRequest = 0
 
     private struct SearchRequest: Hashable {
         let term: String
         let revision: Int
+    }
+
+    private struct DirectoryPosition: Hashable {
+        let chapter: Int
+        let revision: Int
+        let searching: Bool
     }
 
     private enum Maintenance: String, Identifiable {
@@ -186,7 +197,8 @@ struct DirectoryPanel: View {
     var body: some View {
         let search = SearchRequest(term: query.trimmingCharacters(in: .whitespacesAndNewlines), revision: revision)
         let searching = !search.term.isEmpty
-        let indices = !searching ? Array(chapters.indices) : (completedSearch == search ? matches : [])
+        let indices = !searching ? Array(chapters.indices) :
+            (completedSearch == search ? matches.filter { chapters.indices.contains($0) } : [])
         NavigationStack {
             ScrollViewReader { proxy in
                 List(indices, id: \.self) { index in
@@ -212,6 +224,9 @@ struct DirectoryPanel: View {
                         .buttonStyle(.plain)
                         .accessibilityValue(read ? "已阅读" : "未读完")
                         .accessibilityAddTraits(index == current ? .isSelected : [])
+                        .accessibilityHint(index == current ? "当前阅读章节" : "")
+                        .accessibilityFocused($focusedChapter, equals: index)
+                        .accessibilityIdentifier("directory.chapter.\(index)")
                         if editing {
                             Button {
                                 var actions = [FolioChoice(title: "修改标题", icon: "pencil") { rename(index) }]
@@ -225,6 +240,7 @@ struct DirectoryPanel: View {
                     }
                     .listRowInsets(EdgeInsets(top: 7, leading: FolioDesign.inset - 10,
                                               bottom: 7, trailing: FolioDesign.inset))
+                    .listRowSeparatorTint(FolioColors.rule)
                     .id(index)
                 }
                 .listStyle(.plain)
@@ -237,11 +253,7 @@ struct DirectoryPanel: View {
                     }
                 }
                 .task(id: search) {
-                    guard searching else {
-                        await Task.yield()
-                        if !Task.isCancelled { proxy.scrollTo(current, anchor: .center) }
-                        return
-                    }
+                    guard searching else { return }
                     let titles = chapters
                     let worker = Task.detached(priority: .userInitiated) {
                         Chapter.matchingIndices(in: titles, query: search.term)
@@ -251,11 +263,34 @@ struct DirectoryPanel: View {
                     matches = result
                     completedSearch = search
                 }
+                .task(id: DirectoryPosition(chapter: current, revision: revision, searching: searching)) {
+                    guard !searching, chapters.indices.contains(current) else { return }
+                    // Let an edited/initial dataset mount before asking List for a far-off row.
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { proxy.scrollTo(current, anchor: .center) }
+                }
+                .onChange(of: locateRequest) { _, _ in
+                    guard indices.contains(current) else { return }
+                    withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) {
+                        proxy.scrollTo(current, anchor: .center)
+                    }
+                    focusedChapter = current
+                }
             }
             .folioPanelTitle("目录")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索章节")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                if !searching && chapters.indices.contains(current) {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { locateRequest += 1 } label: { FolioIcon("location") }
+                            .accessibilityLabel("定位当前章")
+                            .accessibilityIdentifier("directory.locateCurrent")
+                    }
+                }
                 if editable {
                     ToolbarItem(placement: .confirmationAction) {
                         Button(editing ? "完成" : "编辑") { editing.toggle() }

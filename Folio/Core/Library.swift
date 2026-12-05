@@ -174,6 +174,8 @@ final class Library: ObservableObject {
     private var activityTimer: Task<Void, Never>?
     private var inventoryRevision = 0
     private var inventoryNeedsRetry = false
+    private var checkpointFailures = 0
+    private var didReportCheckpointFailure = false
     private var canWriteInventory = true
     private var inventoryFile: URL { root.appendingPathComponent("library.json") }
     private var recoveryFile: URL { root.appendingPathComponent("library-recovery.json") }
@@ -415,10 +417,32 @@ final class Library: ObservableObject {
     }
 
     func recordReading(_ id: String, position: Int? = nil, opened: Date? = nil) {
-        guard canWriteInventory else { return }
+        guard canWriteInventory, let item = book(id) else { return }
+        let position = position.flatMap { (0...item.length).contains($0) ? $0 : nil }
+        guard position != nil && position != item.position || opened != nil && opened != item.opened else { return }
         if let position { activity[id, default: ReadingActivity()].position = position }
         if let opened { activity[id, default: ReadingActivity()].opened = opened }
         scheduleReadingCheckpoint()
+    }
+
+    /// A jump and its remembered origin must commit together. A pending page turn must
+    /// not overwrite the explicit destination, nor be lost when the transaction fails.
+    @discardableResult
+    func setReadingExcursion(_ id: String, position: Int, returnPosition: Int?) -> Bool {
+        guard let index = books.firstIndex(where: { $0.id == id }) else { return false }
+        let length = books[index].length
+        guard (0...length).contains(position),
+              returnPosition.map({ (0...length).contains($0) }) ?? true else { return false }
+        var snapshot = booksApplyingActivity(to: books)
+        snapshot[index].position = position
+        snapshot[index].returnPosition = returnPosition
+        do {
+            try commitInventory(snapshot)
+            return true
+        } catch {
+            self.error = "无法保存阅读位置。\(error.localizedDescription)"
+            return false
+        }
     }
 
     func recordChapterExposure(_ exposure: ChapterReadCoverage.Span, for id: String) {
@@ -429,11 +453,11 @@ final class Library: ObservableObject {
         scheduleReadingCheckpoint()
     }
 
-    private func scheduleReadingCheckpoint() {
-        guard activityTimer == nil, !activity.isEmpty else { return }
+    private func scheduleReadingCheckpoint(after delay: Duration = .seconds(1)) {
+        guard activityTimer == nil, !activity.isEmpty || inventoryNeedsRetry else { return }
         // An active reading session checkpoints even when turns never stop long enough to debounce.
         activityTimer = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(1)) }
+            do { try await Task.sleep(for: delay) }
             catch { return }
             self?.flushReadingActivity()
         }
@@ -457,9 +481,23 @@ final class Library: ObservableObject {
                     failure = nil
                 } catch { failure = error.localizedDescription }
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.inventoryRevision == revision, let failure else { return }
-                    self.inventoryNeedsRetry = true
-                    self.error = failure
+                    guard let self, self.inventoryRevision == revision else { return }
+                    if let failure {
+                        self.inventoryNeedsRetry = true
+                        self.checkpointFailures = min(self.checkpointFailures + 1, 3)
+                        switch self.checkpointFailures {
+                        case 1: self.scheduleReadingCheckpoint()
+                        case 2: self.scheduleReadingCheckpoint(after: .seconds(3))
+                        default:
+                            if !self.didReportCheckpointFailure, self.error == nil {
+                                self.didReportCheckpointFailure = true
+                                self.error = "暂时无法保存阅读记录。上一次保存的记录仍保留。\(failure)"
+                            }
+                        }
+                    } else {
+                        self.checkpointFailures = 0
+                        self.didReportCheckpointFailure = false
+                    }
                 }
             }
             if books != snapshot { books = snapshot }
@@ -467,6 +505,12 @@ final class Library: ObservableObject {
         if let completion {
             inventoryQueue.async { DispatchQueue.main.async { completion() } }
         }
+    }
+
+    func retryReadingCheckpointIfNeeded() {
+        guard inventoryNeedsRetry else { return }
+        checkpointFailures = 0
+        flushReadingActivity()
     }
 
     func flushOnBackground() {
@@ -649,14 +693,19 @@ final class Library: ObservableObject {
     }
 
     private func updateBooks(_ updated: [Book]) throws {
+        try commitInventory(booksApplyingActivity(to: updated))
+    }
+
+    private func commitInventory(_ snapshot: [Book]) throws {
         guard canWriteInventory else { throw LibraryDataError.inventory }
-        let snapshot = booksApplyingActivity(to: updated)
         let url = inventoryFile
         let recovery = recoveryFile
         // Metadata mutations keep their synchronous error handling and serialize with checkpoints.
         try inventoryQueue.sync { try Self.writeInventory(snapshot, to: url, recovery: recovery) }
         inventoryRevision += 1
         inventoryNeedsRetry = false
+        checkpointFailures = 0
+        didReportCheckpointFailure = false
         activityTimer?.cancel()
         activityTimer = nil
         activity.removeAll()
