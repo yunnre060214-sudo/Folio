@@ -49,6 +49,7 @@ enum EPUB {
         var text = ""
         var textLength = 0
         var chapters: [Chapter] = []
+        var captions: [NSRange] = []
         var expandedBytes = 0
         guard package.spine.count <= 10_000 else { throw ImportError.tooLarge }
         for id in package.spine {
@@ -116,6 +117,9 @@ enum EPUB {
                 chapters.append(Chapter(start: textLength + offset, bodyStart: textLength + bodyStart,
                                         number: heading.0, title: heading.1, opensPage: true))
             }
+            for span in xhtml.captions {
+                captions.append(NSRange(location: textLength + span.location, length: span.length))
+            }
             text += chapterText
             textLength += body.length
         }
@@ -123,8 +127,27 @@ enum EPUB {
         try Task.checkCancellation()
         let cover = thumbnail(in: zip, package: package, root: root)
         try Task.checkCancellation()
+        let source = text as NSString
+        var complete = TextImport.addContinuations(chapters, in: source)
+        // A caption can cross a synthetic continuation. Partition in source order, without
+        // a full-spine scan per chapter or any changes to canonical text/annotation offsets.
+        var cursor = 0
+        for i in complete.indices {
+            try Task.checkCancellation()
+            let start = complete[i].bodyStart
+            let end = i + 1 < complete.count ? complete[i + 1].start : source.length
+            while cursor < captions.count && NSMaxRange(captions[cursor]) <= start { cursor += 1 }
+            var j = cursor
+            var spans: [NSRange] = []
+            while j < captions.count && captions[j].location < end {
+                let overlap = NSIntersectionRange(captions[j], NSRange(location: start, length: end - start))
+                if overlap.length > 0 { spans.append(overlap) }
+                j += 1
+            }
+            if !spans.isEmpty { complete[i].captionRanges = spans }
+        }
         return Publication(title: package.title, author: package.author,
-                           document: BookDocument(text: text, chapters: TextImport.addContinuations(chapters, in: text as NSString)),
+                           document: BookDocument(text: text, chapters: complete),
                            cover: cover)
     }
 
@@ -338,6 +361,8 @@ private final class ContentXML: NSObject, XMLParserDelegate {
     var anchors: [String: Int] = [:]
     var headings: [(start: Int, end: Int, title: String)] = []
     private var activeHeading: Int?
+    private var captionStart: (depth: Int, offset: Int)?
+    var captions: [NSRange] = []
     private var depth = 0
     private var ignoredAt: Int?
     private var inBody = false
@@ -360,6 +385,7 @@ private final class ContentXML: NSObject, XMLParserDelegate {
         }
         if tag == "br" || tag == "hr" || Self.block.contains(tag) || Self.heading.contains(tag) { newLine() }
         if tag == "pre" { inPre = true }
+        if tag == "figcaption", captionStart == nil { captionStart = (depth, buffer.length) }
         if let id = attrs["id"] ?? attrs["xml:id"] ?? (tag == "a" ? attrs["name"] : nil), anchors[id] == nil {
             anchors[id] = buffer.length
         }
@@ -385,6 +411,12 @@ private final class ContentXML: NSObject, XMLParserDelegate {
         let tag = local(elementName)
         if tag == "body" { inBody = false }
         if tag == "pre" { inPre = false }
+        if tag == "figcaption", let start = captionStart, start.depth == depth {
+            if buffer.length > start.offset {
+                captions.append(NSRange(location: start.offset, length: buffer.length - start.offset))
+            }
+            captionStart = nil
+        }
         if Self.heading.contains(tag), let start = activeHeading {
             let end = buffer.length
             let title = buffer.substring(with: NSRange(location: start, length: end - start))

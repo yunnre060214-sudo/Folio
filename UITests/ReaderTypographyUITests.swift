@@ -3,6 +3,37 @@ import XCTest
 
 final class ReaderTypographyUITests: XCTestCase {
     @MainActor
+    func testChangingPaperInLiveTypographyIsReflectedInPreferences() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-folio-test-reader", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let book = app.buttons["排版测试用书"]
+        XCTAssertTrue(book.waitForExistence(timeout: 12))
+        book.tap()
+        XCTAssertTrue(app.staticTexts["reader.progress"].waitForExistence(timeout: 10))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).tap()
+        app.buttons["排版"].tap()
+        let row = app.buttons["阅读纸色"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        if !row.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        row.tap()
+        app.buttons["雾绿"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let applied = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "雾绿"), object: row)
+        XCTAssertEqual(XCTWaiter.wait(for: [applied], timeout: 5), .completed)
+        app.buttons["typography.done"].tap()
+        app.buttons["阅读偏好"].tap()
+        let green = app.buttons["reading-paper-sage"]
+        XCTAssertTrue(green.waitForExistence(timeout: 5))
+        XCTAssertTrue(green.isSelected)
+        #else
+        throw XCTSkip("Requires the isolated simulator library.")
+        #endif
+    }
+
+    @MainActor
     func testShelfToReaderTypographyAndPreferences() throws {
         #if targetEnvironment(simulator)
         continueAfterFailure = false

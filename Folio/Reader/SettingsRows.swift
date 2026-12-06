@@ -37,22 +37,25 @@ struct SettingsRowLabel: View {
     var value: String?
     var detail: String?
     var disclosure: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 12) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                                  : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body)
                 if let detail {
                     Text(detail).font(.footnote).foregroundStyle(FolioColors.secondaryInk)
                 }
             }
-            Spacer(minLength: 6)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 6) }
             if let value {
                 Text(value).font(.callout)
                     .foregroundStyle(FolioColors.secondaryInk)
                     .multilineTextAlignment(.trailing)
             }
-            if let disclosure {
+            if let disclosure, !typeSize.isAccessibilitySize {
                 Image(systemName: disclosure)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(FolioColors.secondaryInk)
@@ -90,5 +93,21 @@ extension View {
         frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget + 8, alignment: .leading)
             .padding(.horizontal, FolioDesign.panelRowInset)
             .contentShape(Rectangle())
+    }
+}
+
+/// Quiet, text-only empty state shared by the reader's temporary panels.
+struct PaperPanelStatus: View {
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(title).font(.callout.weight(.semibold)).foregroundStyle(FolioColors.ink)
+            Text(detail).font(.footnote).foregroundStyle(FolioColors.secondaryInk)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, FolioDesign.inset)
+        .accessibilityElement(children: .combine)
     }
 }

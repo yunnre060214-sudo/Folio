@@ -26,6 +26,7 @@ struct ReadingSurfacePage<Content: View> {
         let searchMatch: NSRange?
         let selectingAcrossPages: Bool
         let selectedRange: NSRange?
+        var increasedContrast = false
     }
 
     let id: Int

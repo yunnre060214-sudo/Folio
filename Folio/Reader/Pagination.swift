@@ -14,7 +14,8 @@ struct PageGeometry: Hashable, Sendable {
     var rightMargin: CGFloat { min(settings.rightMargin, width / 5) }
     var bodyWidth: CGFloat { max(1, width - leftMargin - rightMargin) }
     var fullHeight: CGFloat { height + topInset + bottomInset }
-    var headerTop: CGFloat { max(58, fullHeight * 0.133 - topInset) }
+    var headerTop: CGFloat { height < 440 ? 8 : max(36, min(95, fullHeight * 0.133 - topInset)) }
+    var runningHeaderTop: CGFloat { height < 440 ? 6 : 16 }
     var normalBodyTop: CGFloat { max(54, 82 - topInset) + (settings.topPadding ?? 0) }
     var bodyBottom: CGFloat { max(normalBodyTop + font.lineHeight + 8, height - footerSpace - (settings.bottomPadding ?? 0)) }
     var numberFont: UIFont { editorialFaces.font(.display, size: 26) }
@@ -22,17 +23,48 @@ struct PageGeometry: Hashable, Sendable {
     var runningTitleFont: UIFont { editorialFaces.font(.runningTitle, size: 14) }
     var font: UIFont { settings.font(size: settings.size) }
 
-    func bodyTop(for chapter: Chapter, opening: Bool) -> CGFloat {
-        guard opening, chapter.opensPage else { return normalBodyTop }
-        let titleHeight = min(titleFont.lineHeight * 4 + 11, ceil((chapter.title as NSString).boundingRect(
-            with: CGSize(width: bodyWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: titleFont, .paragraphStyle: ReaderChapterTypography.titleParagraph], context: nil
-        ).height) + 16)
-        let numberHeight = chapter.number.isEmpty ? 0 : numberFont.lineHeight + (chapter.title.isEmpty ? 0 : 21)
-        let clearance = headerTop + numberHeight + (chapter.title.isEmpty ? 0 : titleHeight) + 20
+    struct Opening {
+        var headerY: CGFloat
+        var gap: CGFloat
+        var titleLines: Int
+        var bodyY: CGFloat
+    }
+
+    func opening(for chapter: Chapter, short: Bool = false, titleOnly: Bool = false) -> Opening {
+        guard chapter.opensPage else {
+            return Opening(headerY: runningHeaderTop, gap: 0, titleLines: 1, bodyY: normalBodyTop)
+        }
+        let hasNumber = !chapter.number.isEmpty
+        let title = chapter.openingTitle
+        guard hasNumber || !title.isEmpty else {
+            return Opening(headerY: headerTop, gap: 0, titleLines: 1, bodyY: normalBodyTop)
+        }
+        let gap: CGFloat = hasNumber && !title.isEmpty ? (height < 500 ? 6 : 13) : 0
+        let numberHeight = hasNumber ? ceil(numberFont.lineHeight) : 0
+        let line = ceil(titleFont.lineHeight)
+        let spacing = ReaderChapterTypography.titleLineSpacing
+        let clearance: CGFloat = height < 440 ? 9 : 19
+        let bodyReserve = min(max(font.lineHeight * 2 + settings.lineSpacing + 4, 45),
+                              max(font.lineHeight + 4, bodyBottom * 0.42))
+        let limit = max(1, min(4, Int((bodyBottom - bodyReserve - headerTop - clearance
+                                      - numberHeight - gap + spacing) / (line + spacing))))
+        let titleMax = line * CGFloat(limit) + spacing * CGFloat(limit - 1)
+        let titleHeight: CGFloat = title.isEmpty ? 0 : min(titleMax, max(line, ceil(
+            (String(title.prefix(512)) as NSString).boundingRect(
+                with: CGSize(width: bodyWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: titleFont, .paragraphStyle: ReaderChapterTypography.titleParagraph], context: nil).height) + 4))
+        let headerHeight = numberHeight + gap + titleHeight
+        let y = titleOnly ? max(headerTop, (bodyBottom - headerHeight) * 0.40) : headerTop
+        let floor = y + headerHeight + clearance
         let midpoint = fullHeight / 2 - topInset - (font.lineHeight - font.ascender) / 2 + (settings.topPadding ?? 0)
-        return min(bodyBottom - font.lineHeight - 8, max(normalBodyTop, midpoint, clearance))
+        let ideal = short || height < 440 ? floor + (settings.topPadding ?? 0) : midpoint
+        return Opening(headerY: y, gap: gap, titleLines: limit,
+                       bodyY: min(bodyBottom - font.lineHeight - 4, max(normalBodyTop, ideal, floor)))
+    }
+
+    func bodyTop(for chapter: Chapter, opening: Bool) -> CGFloat {
+        opening ? self.opening(for: chapter).bodyY : normalBodyTop
     }
 
     func style(continuing: Bool = false) -> NSParagraphStyle {
@@ -42,7 +74,7 @@ struct PageGeometry: Hashable, Sendable {
         style.firstLineHeadIndent = continuing ? 0 : settings.indent.count * settings.size
         style.alignment = settings.justifyText == false ? .natural : .justified
         style.lineBreakMode = .byWordWrapping
-        style.lineBreakStrategy = .hangulWordPriority
+        style.lineBreakStrategy = .standard
         return style
     }
 
@@ -190,7 +222,8 @@ struct Pagination: @unchecked Sendable {
     private var measuredPages: [NSRange] = []
     private(set) var pages: ArraySlice<NSRange> = []
     let geometry: PageGeometry
-    let openingTop: CGFloat
+    let opening: PageGeometry.Opening
+    var openingTop: CGFloat { opening.bodyY }
     let normalTop: CGFloat
     let bottom: CGFloat
     private let plainText: NSString
@@ -233,7 +266,7 @@ struct Pagination: @unchecked Sendable {
         chapter = input.chapter
         sourceStart = input.range.location
         self.geometry = geometry
-        openingTop = geometry.bodyTop(for: input.chapter, opening: true)
+        opening = geometry.opening(for: input.chapter, short: input.range.length <= 80, titleOnly: input.range.length == 0)
         normalTop = geometry.normalBodyTop
         bottom = geometry.bodyBottom
         let original = input.source.substring(with: range) as NSString
@@ -270,6 +303,23 @@ struct Pagination: @unchecked Sendable {
             text.addAttribute(.paragraphStyle, value: geometry.style(continuing: true),
                               range: NSRange(location: 0, length: firstEnd))
         }
+        // Apply only real EPUB captions; never guess an illustration from prose that starts with “图”.
+        for caption in chapter.captionRanges ?? [] {
+            try Task.checkCancellation()
+            guard caption.location >= 0, caption.location <= input.source.length, caption.length > 0,
+                  caption.length <= input.source.length - caption.location else { continue }
+            let intersection = NSIntersectionRange(range, caption)
+            guard intersection.length > 0 else { continue }
+            let start = sourceMap.displayOffset(intersection.location - range.location)
+            let end = sourceMap.displayOffset(NSMaxRange(intersection) - range.location)
+            guard end > start else { continue }
+            let style = geometry.style(continuing: true).mutableCopy() as! NSMutableParagraphStyle
+            style.alignment = .natural
+            style.paragraphSpacingBefore = 3
+            style.lineSpacing = min(geometry.settings.lineSpacing, 6)
+            let font = geometry.settings.font(size: max(14, geometry.settings.size * 0.88))
+            text.addAttributes([.font: font, .paragraphStyle: style], range: NSRange(location: start, length: end - start))
+        }
         self.text = NSAttributedString(attributedString: text)
         let ranges = try pageRanges(through: goal, startingWith: [], preview: input.isPreview)
         measuredPages = ranges
@@ -284,7 +334,7 @@ struct Pagination: @unchecked Sendable {
         plainText = base.plainText
         sourceMap = base.sourceMap
         geometry = base.geometry
-        openingTop = base.openingTop
+        opening = base.opening
         normalTop = base.normalTop
         bottom = base.bottom
         let ranges = try base.pageRanges(through: goal, startingWith: base.measuredPages, preview: false)
@@ -355,6 +405,15 @@ struct Pagination: @unchecked Sendable {
                 length = min(text.length - covered, length * 2)
                 length = NSMaxRange(string.rangeOfComposedCharacterSequence(at: covered + length - 1)) - covered
             }
+            // TextKit lays out each page independently. Recheck the seam in the *full* source so
+            // the next page cannot begin with an orphan closing mark or half a short Latin token.
+            while covered + length < text.length, length > minimum {
+                let edge = ReaderLineBreak.seam(in: string, start: covered, proposed: covered + length)
+                guard edge < covered + length else { break }
+                length = max(minimum, edge - covered)
+                let page = Self.slice(text, source: string, in: NSRange(location: covered, length: length), geometry: geometry)
+                length = max(minimum, min(length, measuringPage.visibleEnd(of: page, height: height)))
+            }
             ranges.append(NSRange(location: covered, length: length))
             covered += length
             if preview { break }
@@ -387,7 +446,8 @@ struct Pagination: @unchecked Sendable {
                     let tail = NSRange(location: NSMaxRange(head), length: text.length - NSMaxRange(head))
                     let tailPage = Self.slice(text, source: string, in: tail, geometry: geometry)
                     let tailLines = measuringPage.lineEnds(of: tailPage, height: pageHeight)
-                    if tailLines.count > 1, tailLines.last == tail.length,
+                    if ReaderLineBreak.seam(in: string, start: previous.location, proposed: NSMaxRange(head)) == NSMaxRange(head),
+                       tailLines.count > 1, tailLines.last == tail.length,
                        measuringPage.lineEnds(of: Self.slice(text, source: string, in: head, geometry: geometry),
                                               height: precedingHeight).last == head.length {
                         ranges[lastIndex - 1] = head
@@ -439,13 +499,16 @@ struct Pagination: @unchecked Sendable {
     }
 
     func attributedPage(_ index: Int, marks: [ReadingMark], paper: ReadingSettings.Paper = .white,
-                        searchMatch: NSRange? = nil, selectedRange: NSRange? = nil) -> NSAttributedString {
+                        searchMatch: NSRange? = nil, selectedRange: NSRange? = nil, increasedContrast: Bool = false) -> NSAttributedString {
         let range = pages[index]
         let result = Self.slice(text, source: plainText, in: range, geometry: geometry)
         result.addAttribute(.foregroundColor, value: paper.ink, range: NSRange(location: 0, length: result.length))
         for mark in marks where mark.kind != .bookmark {
             if let local = overlap(of: mark.offset, end: mark.endOffset, with: range) {
                 result.addAttribute(.backgroundColor, value: paper.selection, range: local)
+                if increasedContrast && mark.kind == .highlight {
+                    result.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.union(.patternDot).rawValue, range: local)
+                }
                 if mark.kind == .note {
                     result.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: local)
                 }
@@ -453,6 +516,7 @@ struct Pagination: @unchecked Sendable {
         }
         if let searchMatch, let local = overlap(of: searchMatch.location, end: NSMaxRange(searchMatch), with: range) {
             result.addAttribute(.backgroundColor, value: paper.searchHighlight, range: local)
+            if increasedContrast { result.addAttribute(.underlineStyle, value: NSUnderlineStyle.double.rawValue, range: local) }
         }
         if let selectedRange, let local = overlap(of: selectedRange.location, end: NSMaxRange(selectedRange), with: range) {
             result.addAttribute(.backgroundColor, value: paper.ink.withAlphaComponent(0.28), range: local)
@@ -474,10 +538,39 @@ struct Pagination: @unchecked Sendable {
         if range.location > 0, range.length > 0, !followsLineBreak(in: source, at: range.location) {
             var firstEnd = 0
             (result.string as NSString).getLineStart(nil, end: &firstEnd, contentsEnd: nil, for: NSRange(location: 0, length: 0))
-            result.addAttribute(.paragraphStyle, value: geometry.style(continuing: true),
-                                range: NSRange(location: 0, length: firstEnd))
+            let inherited = result.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+            let continuation = (inherited ?? geometry.style()).mutableCopy() as! NSMutableParagraphStyle
+            continuation.firstLineHeadIndent = 0
+            continuation.paragraphSpacingBefore = 0
+            result.addAttribute(.paragraphStyle, value: continuation, range: NSRange(location: 0, length: firstEnd))
         }
         return result
+    }
+}
+
+enum ReaderLineBreak {
+    private static let closing = Set("，。；：、？！）》】」』”’…".utf16)
+    private static let opening = Set("（《【「『“‘".utf16)
+
+    private static func partOfToken(_ c: unichar) -> Bool {
+        (48...57).contains(c) || (65...90).contains(c) || (97...122).contains(c) || [45, 46, 47, 58, 95].contains(c)
+    }
+
+    static func seam(in source: NSString, start: Int, proposed: Int) -> Int {
+        guard proposed > start, proposed < source.length else { return proposed }
+        var edge = proposed
+        while edge > start, closing.contains(source.character(at: edge)) || opening.contains(source.character(at: edge - 1)) {
+            let previous = source.rangeOfComposedCharacterSequence(at: edge - 1).location
+            if previous <= start || followsLineBreak(in: source, at: edge) { break }
+            edge = previous
+        }
+        if edge > start, partOfToken(source.character(at: edge - 1)), partOfToken(source.character(at: edge)) {
+            var lo = edge, hi = edge
+            while lo > start, edge - lo < 13, partOfToken(source.character(at: lo - 1)) { lo -= 1 }
+            while hi < source.length, hi - lo <= 12, partOfToken(source.character(at: hi)) { hi += 1 }
+            if lo > start, hi - lo <= 12 { edge = lo }
+        }
+        return edge
     }
 }
 
@@ -621,6 +714,7 @@ struct PageText: UIViewRepresentable {
     let marks: [ReadingMark]
     let size: CGSize
     let paper: ReadingSettings.Paper
+    var increasedContrast = false
     let searchMatch: NSRange?
     let canSplit: Bool
     let selectingAcrossPages: Bool
@@ -660,10 +754,10 @@ struct PageText: UIViewRepresentable {
         }
         let sameText = coordinator.didRender && previous.pagination.id == pagination.id && previous.index == index
         let sameDecorations = previous.marks == marks && previous.searchMatch == searchMatch && previous.selectedRange == selectedRange
-        guard !sameText || !sameDecorations || previous.paper != paper else { return }
+        guard !sameText || !sameDecorations || previous.paper != paper || previous.increasedContrast != increasedContrast else { return }
         coordinator.didRender = true
         let content = pagination.attributedPage(index, marks: marks, paper: paper, searchMatch: searchMatch,
-                                                selectedRange: selectedRange)
+                                                selectedRange: selectedRange, increasedContrast: increasedContrast)
         if textView.attributedText?.isEqual(to: content) != true {
             let selection = sameText && sameDecorations && !selectingAcrossPages ? textView.selectedRange : NSRange(location: 0, length: 0)
             textView.attributedText = content

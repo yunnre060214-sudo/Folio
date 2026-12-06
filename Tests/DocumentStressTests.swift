@@ -112,6 +112,22 @@ final class DocumentStressTests: XCTestCase {
             let body = text.substring(with: document.bodyRange(at: index, in: text))
             XCTAssertTrue(body.hasPrefix("首句 \(index) 👩🏽‍🚀。\n替代文字 \(index)\n图注 \(index)"), body.prefix(120).description)
         }
+        for i in [0, count / 2, count - 1] {
+            let c = document.chapters[i]
+            let span = try XCTUnwrap(c.captionRanges?.first)
+            XCTAssertEqual(text.substring(with: span), "图注 \(i)")
+            var settings = ReadingSettings()
+            settings.compactBlankLines = true
+            let g = PageGeometry(width: 320, height: 570, topInset: 20, bottomInset: 0, settings: settings)
+            let layout = try Pagination(chapter: c, bodyRange: document.bodyRange(at: i, in: text), source: text, geometry: g)
+            let caption = (layout.text.string as NSString).range(of: "图注 \(i)")
+            let alternate = (layout.text.string as NSString).range(of: "替代文字 \(i)")
+            let captionFont = try XCTUnwrap(layout.text.attribute(.font, at: caption.location, effectiveRange: nil) as? UIFont)
+            let altFont = try XCTUnwrap(layout.text.attribute(.font, at: alternate.location, effectiveRange: nil) as? UIFont)
+            XCTAssertLessThan(captionFont.pointSize, altFont.pointSize)
+            let page = layout.page(containing: span.location)
+            XCTAssertTrue(NSLocationInRange(span.location, layout.sourceRange(of: page)))
+        }
         let thumbnail = try XCTUnwrap(prepared.cover)
         XCTAssertEqual(thumbnail.prefix(2), Data([0xff, 0xd8]))
         let imageSource = try XCTUnwrap(CGImageSourceCreateWithData(thumbnail as CFData, nil))

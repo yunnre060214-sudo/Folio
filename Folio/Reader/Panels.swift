@@ -248,8 +248,9 @@ struct DirectoryPanel: View {
                 .background(FolioColors.paper)
                 .overlay {
                     if searching && indices.isEmpty {
-                        if completedSearch == search { Text("没有匹配的章节").foregroundStyle(FolioColors.ink) }
-                        else { ProgressView() }
+                        if completedSearch == search {
+                            PaperPanelStatus(title: "没有匹配的章节", detail: "缩短关键词，或清空搜索以查看全部目录。")
+                        } else { ProgressView().accessibilityLabel("正在查找章节") }
                     }
                 }
                 .task(id: search) {
@@ -340,8 +341,8 @@ struct MarksPanel: View {
                 .padding()
                 let items = marks.filter { filter == nil || filter == $0.kind }.sorted { $0.offset < $1.offset }
                 if items.isEmpty {
-                    Text("暂无记录")
-                        .foregroundStyle(FolioColors.ink)
+                    PaperPanelStatus(title: filter.map { "还没有" + $0.title } ?? "暂无记录",
+                                     detail: "在正文下拉可添加书签，长按选中文字可划线或写笔记。")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List(items) { mark in
@@ -473,10 +474,10 @@ struct SearchPanel: View {
                     .padding(.horizontal, FolioDesign.inset - 8)
                 if hits.isEmpty {
                     Group {
-                        if busy { ProgressView() }
+                        if busy { ProgressView().accessibilityLabel("正在查找正文") }
                         else {
-                            Text(current.term.isEmpty ? "输入关键词" : "没有匹配的内容")
-                                .foregroundStyle(FolioColors.ink)
+                            PaperPanelStatus(title: current.term.isEmpty ? "输入关键词" : "没有匹配的内容",
+                                            detail: current.term.isEmpty ? "在本书正文中查找字词或句子。" : "试试更短的词，或检查标点和空格。")
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -68,6 +68,18 @@ struct ReadingSettings: Codable, Hashable, Sendable {
             }
         }
 
+        /// Fixed against the selected paper, independently of the surrounding interface.
+        func secondaryInk(increasedContrast: Bool) -> UIColor {
+            if increasedContrast { return ink }
+            switch self {
+            case .white: return Self.rgb(86, 89, 94)
+            case .cream: return Self.rgb(95, 81, 58)
+            case .sage: return Self.rgb(68, 87, 75)
+            case .mist: return Self.rgb(66, 84, 103)
+            case .dark: return Self.rgb(179, 184, 190)
+            }
+        }
+
         var selection: UIColor {
             switch self {
             case .white: return UIColor(white: 0.87, alpha: 1)
@@ -89,9 +101,9 @@ struct ReadingSettings: Codable, Hashable, Sendable {
 
     var fontName = Self.systemFontName
     var size = 20.0
-    var lineSpacing = 13.0
-    var paragraphSpacing = 10.0
-    var margin = 34.0
+    var lineSpacing = 9.0
+    var paragraphSpacing = 7.0
+    var margin = 28.0
     var indent = Indent.two
     var paper: Paper? // Retained for migrating older appearance settings.
     var leftMarginOverride: Double?
@@ -123,7 +135,7 @@ struct ReadingSettings: Codable, Hashable, Sendable {
     func font(size: CGFloat, heading: Bool = false) -> UIFont {
         let body = bodyWeight ?? .standard
         let systemWeight: UIFont.Weight = heading ? .semibold : (body == .bold ? .bold : .regular)
-        if !usesSystemTypeface, let custom = UIFont(name: fontName, size: size) { return custom }
+        if !usesSystemTypeface, EditorialFaces.Role(rawValue: fontName) == nil, let custom = UIFont(name: fontName, size: size) { return custom }
         return UIFont.systemFont(ofSize: size, weight: systemWeight)
     }
 }
@@ -647,7 +659,7 @@ final class Library: ObservableObject {
     }
 
     func typographyWithAvailableFont(_ typography: ReadingSettings) -> ReadingSettings {
-        guard !typography.usesSystemTypeface, !fonts.contains(where: { $0.name == typography.fontName }) else {
+        guard !typography.usesSystemTypeface, EditorialFaces.Role(rawValue: typography.fontName) != nil || !fonts.contains(where: { $0.name == typography.fontName }) else {
             return typography
         }
         var updated = typography

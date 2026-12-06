@@ -116,7 +116,7 @@ private struct FolioOptionCard: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
-                Rectangle().fill(FolioColors.rule).frame(height: 1)
+                FolioDivider()
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(Array(request.choices.enumerated()), id: \.offset) { index, choice in
@@ -142,7 +142,7 @@ private struct FolioOptionCard: View {
                             .accessibilityLabel(choice.title)
                             .accessibilityAddTraits(choice.isSelected ? .isSelected : [])
                             if index != request.choices.count - 1 {
-                                Rectangle().fill(FolioColors.rule).frame(height: 1)
+                                FolioDivider()
                                     .padding(.leading, choice.icon == nil ? 18 : 55)
                                     .accessibilityHidden(true)
                             }
@@ -152,7 +152,7 @@ private struct FolioOptionCard: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: min(CGFloat(request.choices.count) * (rowHeight + 1),
                                    max(72, proxy.size.height * 0.52)))
-                Rectangle().fill(FolioColors.rule).frame(height: 1)
+                FolioDivider()
                 Button("取消", action: cancel)
                     .buttonStyle(.plain)
                     .font(.callout.weight(.semibold))
