@@ -202,6 +202,9 @@ struct ReadingMark: Identifiable, Codable, Equatable {
     var quote: String
     var note: String = ""
 
+    /// Exact canonical prefix for new page bookmarks; a legacy display quote may start after a heading.
+    var anchorPrefix: String? = nil
+
     var endOffset: Int {
         let (end, overflow) = offset.addingReportingOverflow(max(0, length))
         return overflow ? Int.max : end

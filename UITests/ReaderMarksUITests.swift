@@ -1,0 +1,90 @@
+import XCTest
+
+final class ReaderMarksUITests: XCTestCase {
+    @MainActor
+    func testSamePageBookmarksAndDirtyNoteCanBeManagedIndividually() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-folio-test-reader", "-folio-test-marks", "-folio-test-session", UUID().uuidString,
+                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        app.buttons["排版测试用书"].tap()
+        let marked = app.buttons["reader.pageBookmark"]
+        XCTAssertTrue(marked.waitForExistence(timeout: 12)); marked.tap()
+        XCTAssertTrue(app.staticTexts["本页书签"].waitForExistence(timeout: 5))
+        let one = "00000000-0000-0000-0000-000000000001"
+        let two = "00000000-0000-0000-0000-000000000002"
+        let note = "00000000-0000-0000-0000-000000000003"
+        XCTAssertTrue(app.buttons["marks.jump." + one].label.contains("书签 1"))
+        XCTAssertTrue(app.buttons["marks.jump." + two].label.contains("书签 2"))
+        app.buttons["marks.detail." + one].tap()
+        XCTAssertTrue(app.staticTexts["此记录没有摘录。"].exists)
+        app.buttons["删除书签"].tap()
+        app.buttons["删除"].tap()
+        let second = app.buttons["marks.jump." + two]
+        XCTAssertTrue(second.waitForExistence(timeout: 5)); XCTAssertFalse(app.buttons["marks.jump." + one].exists)
+        app.buttons["查看全部记录"].tap()
+        app.buttons["marks.detail." + note].tap()
+        app.buttons["marks.edit"].tap()
+        let field = app.textViews["note.text"]
+        XCTAssertTrue(field.waitForExistence(timeout: 6)); field.tap(); field.typeText(" draft")
+        app.buttons["note.cancel"].tap()
+        XCTAssertTrue(app.buttons["继续编辑"].waitForExistence(timeout: 4))
+        app.buttons["继续编辑"].tap(); XCTAssertTrue((field.value as? String)?.contains("draft") == true)
+        app.buttons["note.save"].tap()
+        XCTAssertTrue(marked.waitForExistence(timeout: 6))
+        app.terminate(); app.launch()
+        XCTAssertTrue(marked.waitForExistence(timeout: 14))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.44)).tap()
+        app.buttons["书签、划线与笔记"].tap()
+        XCTAssertTrue(app.buttons["marks.jump." + note].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["marks.jump." + note].label.contains("draft"))
+        XCTAssertFalse(app.buttons["marks.jump." + one].exists)
+        XCTAssertTrue(app.buttons["marks.jump." + two].exists)
+        #else
+        throw XCTSkip("Uses the simulator-only isolated library.")
+        #endif
+    }
+
+    @MainActor
+    func testNativeLongPressCrossPageHighlightIsSavedAndReachable() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-folio-test-reader", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch(); app.buttons["排版测试用书"].tap()
+        let page = app.staticTexts["reader.chapterPage"]
+        XCTAssertTrue(page.waitForExistence(timeout: 12))
+        let text = app.descendants(matching: .any).matching(identifier: "reading-text").firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        func holdText() {
+            let spot = text.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: 62, dy: 39))
+            spot.press(forDuration: 0.95)
+        }
+        holdText()
+        let cross = app.buttons["跨页选择"]
+        if !cross.waitForExistence(timeout: 3) {
+            let more = app.buttons.matching(NSPredicate(format: "label IN %@", ["Next", "更多", "下一项", "下一页"])).firstMatch
+            if more.exists { more.tap() }
+        }
+        XCTAssertTrue(cross.waitForExistence(timeout: 4)); cross.tap()
+        let next = app.buttons["选择下一页"]
+        XCTAssertTrue(next.waitForExistence(timeout: 4)); next.tap()
+        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "2 / "), object: page)
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 8), .completed)
+        holdText()
+        let highlight = app.buttons["cross.highlight"]
+        XCTAssertTrue(highlight.waitForExistence(timeout: 5)); highlight.tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.44)).tap()
+        app.buttons["书签、划线与笔记"].tap()
+        let found = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "marks.jump.", "划线")).firstMatch
+        XCTAssertTrue(found.waitForExistence(timeout: 5)); XCTAssertTrue(found.label.contains("窗外"))
+        found.tap()
+        XCTAssertTrue(app.buttons["返回正在读"].waitForExistence(timeout: 5))
+        #else
+        throw XCTSkip("Uses the simulator-only isolated library.")
+        #endif
+    }
+}

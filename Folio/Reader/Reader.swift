@@ -21,6 +21,7 @@ struct Reader: View {
 
     private struct MarkDraft: Identifiable {
         var mark: ReadingMark
+        var existing = false
         var id: UUID { mark.id }
     }
 
@@ -108,6 +109,7 @@ struct Reader: View {
     @AppStorage("folio.pageTapZone") private var tapZone = PageTapZone.edges
     @AppStorage("folio.pageTurnHaptics") private var turnHaptics = false
     @State private var document: BookDocument
+    @State private var markIndex: MarkIndex
     @State private var book: Book
     @State private var position: Int
     @State private var positionBeforeJump: Int?
@@ -120,6 +122,7 @@ struct Reader: View {
     @State private var crossPageSelection: CrossPageSelection?
     @State private var bookmarkPull: CGFloat = 0
     @State private var panel: Panel?
+    @State private var focusedBookmarks: Set<UUID>?
     @State private var markDraft: MarkDraft?
     @State private var chapterEdit: ChapterEdit?
     @State private var chapterName = ""
@@ -149,6 +152,7 @@ struct Reader: View {
 
     init(book: Book, content: ReadingContent, cache: PaginationCache, preview: Bool) {
         _book = State(initialValue: book)
+        _markIndex = State(initialValue: MarkIndex(marks: book.marks, document: content.document, source: content.source))
         _document = State(initialValue: content.document)
         let progress = ReadingProgress(source: content.source)
         _position = State(initialValue: progress.aligned(book.position))
@@ -273,7 +277,7 @@ struct Reader: View {
         }
         .sheet(item: $panel, onDismiss: {
             if let pendingNote {
-                markDraft = MarkDraft(mark: pendingNote)
+                markDraft = MarkDraft(mark: pendingNote, existing: true)
                 self.pendingNote = nil
             }
         }) { panel in
@@ -281,7 +285,8 @@ struct Reader: View {
                 .folioOptionHost()
         }
         .sheet(item: $markDraft) { draft in
-            NoteEditor(mark: draft.mark, onSave: saveMark)
+            NoteEditor(mark: draft.mark) { saveMark($0, updating: draft.existing) }
+                .folioOptionHost()
         }
         .alert(chapterEdit?.title ?? "章节", isPresented: Binding(
             get: { chapterEdit != nil }, set: { if !$0 { chapterEdit = nil } }
@@ -319,7 +324,7 @@ struct Reader: View {
             let layout = item.location.layout
             let index = item.location.index
             let range = layout.sourceRange(of: index)
-            let marks = book.marks.filter { $0.kind != .bookmark && $0.offset < NSMaxRange(range) &&
+            let marks = book.marks.filter { $0.kind != .bookmark && markIndex.validIDs.contains($0.id) && $0.offset < NSMaxRange(range) &&
                 $0.endOffset > range.location }
             let headingRange = NSRange(location: layout.chapter.start, length: layout.chapter.bodyStart - layout.chapter.start)
             let match = searchMatch.flatMap {
@@ -444,12 +449,12 @@ struct Reader: View {
                     .accessibilityLabel("全书进度 \(progress)")
                     .accessibilityIdentifier("reader.progress")
                     .fixedSize()
-                if let mark = bookmarkOnPage {
-                    Button { deleteMark(mark) } label: {
+                if bookmarkOnPage != nil {
+                    Button(action: toggleBookmark) {
                         Image(systemName: "bookmark.fill").frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("移除本页书签")
+                    .accessibilityLabel(bookmarksOnPage.count > 1 ? "管理本页书签" : "移除本页书签")
                     .accessibilityIdentifier("reader.pageBookmark")
                 }
             }
@@ -511,7 +516,7 @@ struct Reader: View {
             Button(action: toggleBookmark) {
                 FolioIcon(bookmarkOnPage == nil ? "bookmark" : "bookmark.fill")
             }
-            .accessibilityLabel(bookmarkOnPage == nil ? "添加书签" : "移除书签")
+            .accessibilityLabel(bookmarkOnPage == nil ? "添加书签" : (bookmarksOnPage.count > 1 ? "管理本页书签" : "移除书签"))
             .disabled(pagination == nil)
         }
         .padding(.horizontal, 16)
@@ -579,37 +584,61 @@ struct Reader: View {
     }
 
     private var crossPageBar: some View {
-        HStack(spacing: 0) {
-            Button { turn(-1) } label: { FolioIcon("chevron.left") }
-                .accessibilityLabel("选择上一页")
-                .disabled(pageIndex == 0 && chapterIndex == 0)
-            Group {
-                if crossPageSelection?.endpoint != nil {
-                    Button(action: copyAcrossPages) {
-                        Text("复制所选文字")
-                            .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
-                            .contentShape(Rectangle())
+        VStack(spacing: 0) {
+            if let pick = crossPageSelection {
+                let start = document.chapters[document.index(containing: pick.anchor.location)].displayTitle
+                let end = pick.endpoint.map { document.chapters[document.index(containing: $0.location)].displayTitle }
+                Text(end.map { "起点：" + start + "　终点：" + $0 } ?? ("起点：" + start + "　翻页后长按终点"))
+                    .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.top, 6)
+                    .accessibilityIdentifier("cross.status")
+                HStack(spacing: 0) {
+                    Button { turn(-1) } label: { FolioIcon("chevron.left") }
+                        .accessibilityLabel("选择上一页").disabled(pageIndex == 0 && chapterIndex == 0)
+                    if pick.endpoint != nil {
+                        crossAction("划线", id: "highlight") { finishCrossMark(.highlight) }
+                        crossAction("笔记", id: "note") { finishCrossMark(.note) }
+                        crossAction("复制", id: "copy", action: copyAcrossPages)
+                    } else {
+                        Spacer()
+                        Text("选择终点").font(.subheadline)
+                        Spacer()
                     }
-                } else {
-                    Text("翻页后长按另一端")
+                    Button { turn(1) } label: { FolioIcon("chevron.right") }
+                        .accessibilityLabel("选择下一页")
+                        .disabled(pagination?.isComplete == true && pageIndex + 1 == pagination?.pages.count &&
+                                  chapterIndex + 1 == document.chapters.count)
+                    Button { crossPageSelection = nil } label: { FolioIcon("xmark") }
+                        .accessibilityLabel("取消跨页选择")
                 }
             }
-            .font(.system(size: 14))
-            .frame(maxWidth: .infinity)
-            Button { turn(1) } label: { FolioIcon("chevron.right") }
-                .accessibilityLabel("选择下一页")
-                .disabled(pagination?.isComplete == true && pageIndex + 1 == pagination?.pages.count &&
-                          chapterIndex + 1 == document.chapters.count)
-            Button { crossPageSelection = nil } label: { FolioIcon("xmark") }
-                .accessibilityLabel("取消跨页选择")
         }
         .buttonStyle(.plain)
         .foregroundStyle(FolioColors.ink)
-        .padding(.horizontal, 12)
-        .frame(height: toolbarHeight)
+        .padding(.horizontal, 6)
         .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) { ReaderChromeRule() }
+    }
+
+    private func crossAction(_ title: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("cross." + id)
+    }
+
+    private func finishCrossMark(_ kind: ReadingMark.Kind) {
+        guard let pick = crossPageSelection, let text = pick.text(in: source) else { return }
+        let range = pick.range
+        let mark = ReadingMark(kind: kind, offset: range.location, length: range.length, quote: text)
+        if kind == .note {
+            crossPageSelection = nil
+            markDraft = MarkDraft(mark: mark)
+        } else if saveMark(mark) {
+            crossPageSelection = nil
+            UIAccessibility.post(notification: .announcement, argument: "已保存划线")
+        }
     }
 
     private func returnBar(paper: ReadingSettings.Paper) -> some View {
@@ -644,7 +673,8 @@ struct Reader: View {
             let instruction = existing
                 ? (ready ? "松手移除书签" : "下拉移除书签")
                 : (ready ? "松手添加书签" : "下拉添加书签")
-            Label(instruction, systemImage: existing ? "bookmark.slash" : (ready ? "bookmark.fill" : "bookmark"))
+            let multiple = bookmarksOnPage.count > 1
+            Label(multiple ? (ready ? "松手管理本页书签" : "下拉管理本页书签") : instruction, systemImage: existing ? "bookmark.slash" : (ready ? "bookmark.fill" : "bookmark"))
                 .font(.system(size: 13, weight: .medium))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
@@ -815,6 +845,7 @@ struct Reader: View {
     }
 
     private func open(_ target: Panel) {
+        focusedBookmarks = nil
         if typographyOpen { closeTypography() }
         searchMatch = nil
         panel = target
@@ -837,7 +868,7 @@ struct Reader: View {
     // Navigation, previews, transient swipes, or a panel hiding the page do not count.
     private func settledChapterExposure(geometry: PageGeometry) -> ChapterReadCoverage.Span? {
         guard scenePhase == .active, !typographyOpen, typographyPreview == nil, panel == nil,
-              markDraft == nil, chapterEdit == nil, !managingFonts, !importingFont, library.error == nil,
+              markDraft == nil, chapterEdit == nil, crossPageSelection == nil, !selection, !managingFonts, !importingFont, library.error == nil,
               navigation == nil, landingPage == nil, pagingTouch == nil, displayedRevision == documentRevision,
               let page = currentPage, page.layout.geometry == geometry else { return nil }
         let layout = page.layout
@@ -871,7 +902,7 @@ struct Reader: View {
                                try updateDirectory(edited, at: position)
                            })
         case .marks:
-            MarksPanel(marks: book.marks, jump: jump,
+            MarksPanel(index: markIndex, focusedBookmarks: $focusedBookmarks, jump: jump,
                        edit: { mark in pendingNote = mark; self.panel = nil },
                        remove: deleteMark)
         case .search:
@@ -887,15 +918,17 @@ struct Reader: View {
         }
     }
 
-    private var bookmarkOnPage: ReadingMark? {
-        guard let pagination, pagination.pages.indices.contains(pageIndex) else { return nil }
+    private var bookmarkOnPage: ReadingMark? { bookmarksOnPage.first }
+
+    private var bookmarksOnPage: [ReadingMark] {
+        guard let pagination, pagination.pages.indices.contains(pageIndex) else { return [] }
         let start = pagination.absoluteStart(of: pageIndex)
         let end: Int
         if pageIndex + 1 < pagination.pages.count { end = pagination.absoluteStart(of: pageIndex + 1) }
         else if !pagination.isComplete { end = NSMaxRange(pagination.sourceRange(of: pageIndex)) }
         else if chapterIndex + 1 < document.chapters.count { end = document.chapters[chapterIndex + 1].start }
         else { end = source.length }
-        return book.marks.first { $0.kind == .bookmark && $0.offset >= start && $0.offset < max(start + 1, end) }
+        return book.marks.filter { $0.kind == .bookmark && markIndex.validIDs.contains($0.id) && $0.offset >= start && $0.offset < max(start + 1, end) }
     }
 
     private func adjacent(to page: PageLocation, direction: Int) -> PageLocation? {
@@ -1032,7 +1065,7 @@ struct Reader: View {
         if value.phase == .moved, touch.axis == .vertical, canPullBookmark(touch, width: geometry.width) {
             bookmarkPull = min(100, max(0, y))
         }
-        guard value.phase != .ended, !preview, !selection, touch.axis == .horizontal,
+        guard value.phase != .ended, !preview, !selection, !touch.ownedByTextSelection, !touch.selectedEndpoint, touch.axis == .horizontal,
               slidesWithFinger, currentPage != nil, geometry.width > 0 else { return }
         if case .position = navigation?.target { return }
         let display = dragPosition(touch.start - x, width: geometry.width)
@@ -1279,6 +1312,13 @@ struct Reader: View {
     }
 
     private func toggleBookmark() {
+        // Reflow may bring several distinct bookmarks onto the same physical page.
+        // Never remove whichever happens to be first in the inventory.
+        if bookmarksOnPage.count > 1 {
+            open(.marks)
+            focusedBookmarks = Set(bookmarksOnPage.map(\.id))
+            return
+        }
         let change: BookmarkChange
         if let bookmarkOnPage {
             guard removeMark(bookmarkOnPage) else { return }
@@ -1297,9 +1337,10 @@ struct Reader: View {
         let range = pagination.sourceRange(of: pageIndex)
         let count = min(range.length, 60)
         let local = NSRange(location: range.location, length: count)
-        let quote = count > 0 ? source.substring(with: source.rangeOfComposedCharacterSequences(for: local)) :
-            pagination.chapter.displayTitle
-        return saveMark(ReadingMark(kind: .bookmark, offset: pagination.absoluteStart(of: pageIndex), quote: quote))
+        let quote = count > 0 ? source.substring(with: source.rangeOfComposedCharacterSequences(for: local)) : ""
+        let start = pagination.absoluteStart(of: pageIndex)
+        return saveMark(ReadingMark(kind: .bookmark, offset: start, quote: quote,
+                                    anchorPrefix: ReadingMark.prefix(in: source, at: start)))
     }
 
     private func copyAcrossPages() {
@@ -1316,8 +1357,9 @@ struct Reader: View {
     }
 
     @discardableResult
-    private func saveMark(_ mark: ReadingMark) -> Bool {
-        var marks = book.marks
+    private func saveMark(_ mark: ReadingMark, updating: Bool = false) -> Bool {
+        guard var marks = library.book(book.id)?.marks else { return false }
+        if updating && !marks.contains(where: { $0.id == mark.id }) { return false }
         if let index = marks.firstIndex(where: { $0.id == mark.id }) { marks[index] = mark }
         else {
             if marks.contains(where: { $0.kind == mark.kind && $0.offset == mark.offset &&
@@ -1326,15 +1368,18 @@ struct Reader: View {
         }
         guard library.change(book.id, { $0.marks = marks }) else { return false }
         book.marks = marks
+        markIndex = MarkIndex(marks: marks, document: document, source: source)
         return true
     }
 
     private func deleteMark(_ mark: ReadingMark) { _ = removeMark(mark) }
 
     private func removeMark(_ mark: ReadingMark) -> Bool {
-        let marks = book.marks.filter { $0.id != mark.id }
-        guard marks.count != book.marks.count, library.change(book.id, { $0.marks = marks }) else { return false }
+        guard let latest = library.book(book.id)?.marks else { return false }
+        let marks = latest.filter { $0.id != mark.id }
+        guard marks.count != latest.count, library.change(book.id, { $0.marks = marks }) else { return false }
         book.marks = marks
+        markIndex = MarkIndex(marks: marks, document: document, source: source)
         return true
     }
 
@@ -1381,6 +1426,8 @@ struct Reader: View {
     private func updateDirectory(_ edited: BookDocument, at offset: Int) throws {
         try library.save(edited, for: book.id)
         document = edited
+        markIndex = MarkIndex(marks: book.marks, document: edited, source: source)
+        crossPageSelection = nil
         documentRevision += 1
         paginationCache.removeAll()
         resetPaging()
@@ -1430,7 +1477,7 @@ private enum ReaderDockSymbol: View {
         case .contents: return "目录"
         case .search: return "搜索"
         case .typography: return "排版"
-        case .marks: return "书签与笔记"
+        case .marks: return "书签、划线与笔记"
         case .progress: return "进度"
         }
     }

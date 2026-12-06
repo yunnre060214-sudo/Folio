@@ -72,8 +72,19 @@ import Foundation
                 return book
             }
         } else {
-            books = [Book(id: UUID().uuidString, title: "排版测试用书", author: "", format: .txt,
-                          length: document.text.utf16.count, position: position)]
+            var item = Book(id: UUID().uuidString, title: "排版测试用书", author: "", format: .txt,
+                            length: document.text.utf16.count, position: position)
+            if arguments.contains("-folio-test-marks") {
+                let source = document.text as NSString
+                let pick = source.range(of: "窗外的雨停了")
+                item.marks = [
+                    ReadingMark(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, kind: .bookmark, offset: 0, quote: ""),
+                    ReadingMark(id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!, kind: .bookmark, offset: 7, quote: "她合上书"),
+                    ReadingMark(id: UUID(uuidString: "00000000-0000-0000-0000-000000000003")!, kind: .note, offset: pick.location,
+                                length: pick.length, quote: source.substring(with: pick), note: "旧笔记")
+                ]
+            }
+            books = [item]
         }
         do {
             let docs = root.appendingPathComponent("Books", isDirectory: true)

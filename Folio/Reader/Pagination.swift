@@ -670,7 +670,7 @@ final class ReadingPageView: UIView {
         layout.ensureLayout(for: container)
         let glyph = layout.glyphIndex(for: point, in: container)
         guard glyph < layout.numberOfGlyphs,
-              layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil).insetBy(dx: -4, dy: 0).contains(point)
+              layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil).insetBy(dx: -12, dy: -2).contains(point)
         else { return nil }
         let offset = layout.characterIndexForGlyph(at: glyph)
         let text = textView.attributedText.string as NSString
@@ -800,19 +800,21 @@ struct PageText: UIViewRepresentable {
         private func menu(for range: NSRange, in textView: UITextView,
                           suggestedActions: [UIMenuElement]) -> UIMenu? {
             guard range.length > 0, range.location != NSNotFound else { return nil }
+            guard let text = textView.attributedText, range.location >= 0, range.location <= text.length,
+                  range.length <= text.length - range.location else { return nil }
             var actions: [UIMenuElement] = [
-                UIAction(title: "跨页选择") { _ in
-                    self.parent.beginCrossPageSelection(range)
-                    textView.selectedRange = NSRange(location: 0, length: 0)
-                    textView.resignFirstResponder()
-                },
-                UIAction(title: "划线") { _ in
+                UIAction(title: "划线", image: UIImage(systemName: ReadingMark.Kind.highlight.icon)) { _ in
                     self.parent.onMark(.highlight, range)
                     textView.selectedRange = NSRange(location: 0, length: 0)
                 },
-                UIAction(title: "写笔记") { _ in
+                UIAction(title: "写笔记", image: UIImage(systemName: ReadingMark.Kind.note.icon)) { _ in
                     self.parent.onMark(.note, range)
                     textView.selectedRange = NSRange(location: 0, length: 0)
+                },
+                UIAction(title: "跨页选择", image: UIImage(systemName: "text.cursor")) { _ in
+                    self.parent.beginCrossPageSelection(range)
+                    textView.selectedRange = NSRange(location: 0, length: 0)
+                    textView.resignFirstResponder()
                 }
             ]
             if parent.canSplit {

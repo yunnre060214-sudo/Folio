@@ -48,7 +48,7 @@ final class ReaderTypographyUITests: XCTestCase {
 
         let typography = app.buttons["排版"]
         XCTAssertTrue(typography.waitForExistence(timeout: 5))
-        for label in ["目录", "搜索", "书签与笔记", "进度"] { XCTAssertTrue(app.buttons[label].exists) }
+        for label in ["目录", "搜索", "书签、划线与笔记", "进度"] { XCTAssertTrue(app.buttons[label].exists) }
         typography.tap()
         let plus = app.buttons["typography.size.plus"]
         XCTAssertTrue(plus.waitForExistence(timeout: 5))
