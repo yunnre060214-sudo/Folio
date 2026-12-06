@@ -214,6 +214,11 @@ struct Reader: View {
                 }
         }
         .folioInterfaceAppearance(library.appearance.interface)
+        .task(id: searchMatch) {
+            guard let match = searchMatch else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if !Task.isCancelled, searchMatch == match { searchMatch = nil }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 saveTypography()
@@ -317,7 +322,11 @@ struct Reader: View {
             let range = layout.sourceRange(of: index)
             let marks = book.marks.filter { $0.kind != .bookmark && $0.offset < NSMaxRange(range) &&
                 $0.endOffset > range.location }
-            let match = searchMatch.flatMap { NSIntersectionRange($0, range).length > 0 ? $0 : nil }
+            let headingRange = NSRange(location: layout.chapter.start, length: layout.chapter.bodyStart - layout.chapter.start)
+            let match = searchMatch.flatMap {
+                NSIntersectionRange($0, range).length > 0 ||
+                (index == 0 && NSIntersectionRange($0, headingRange).length > 0) ? $0 : nil
+            }
             let selectingAcrossPages = crossPageSelection != nil
             let selectedRange = crossPageSelection.map { NSIntersectionRange($0.range, range) }
                 .flatMap { $0.length > 0 ? $0 : nil }
@@ -372,6 +381,12 @@ struct Reader: View {
         return ZStack(alignment: .topLeading) {
             if index == 0 && chapter.opensPage {
                 chapterHeader(chapter, geometry: geometry, opening: pagination.opening)
+                    .overlay(alignment: .bottomLeading) {
+                        if let searchMatch, NSIntersectionRange(searchMatch, NSRange(location: chapter.start,
+                            length: chapter.bodyStart - chapter.start)).length > 0 {
+                            Rectangle().fill(Color(uiColor: paper.ink)).frame(height: 1).accessibilityHidden(true)
+                        }
+                    }
                     .frame(width: geometry.bodyWidth, alignment: .leading)
                     .offset(x: geometry.leftMargin, y: pagination.opening.headerY)
                     .accessibilityAddTraits(.isHeader)
@@ -809,6 +824,7 @@ struct Reader: View {
 
     private func open(_ target: Panel) {
         if typographyOpen { closeTypography() }
+        searchMatch = nil
         panel = target
     }
 
@@ -869,7 +885,7 @@ struct Reader: View {
         case .search:
             SearchPanel(document: document) { hit in
                 move(to: ReadingProgress(source: source).aligned(hit.offset), history: .remember,
-                     searchMatch: NSRange(location: hit.offset, length: hit.match.length))
+                     searchMatch: hit.sourceRange)
             }
         case .progress:
             ProgressPanel(document: document, progress: ReadingProgress(source: source), currentOffset: position,

@@ -156,7 +156,7 @@ final class Library: ObservableObject {
 
         func apply(to book: inout Book) {
             if let position { book.position = position }
-            if let opened { book.opened = opened }
+            if let opened { book.opened = opened; book.readerOpened = true }
             if let coverage { book.chapterReadCoverage = coverage }
         }
     }
@@ -431,7 +431,7 @@ final class Library: ObservableObject {
     func recordReading(_ id: String, position: Int? = nil, opened: Date? = nil) {
         guard canWriteInventory, let item = book(id) else { return }
         let position = position.flatMap { (0...item.length).contains($0) ? $0 : nil }
-        guard position != nil && position != item.position || opened != nil && opened != item.opened else { return }
+        guard position != nil && position != item.position || opened != nil && (opened != item.opened || item.readerOpened != true) else { return }
         if let position { activity[id, default: ReadingActivity()].position = position }
         if let opened { activity[id, default: ReadingActivity()].opened = opened }
         scheduleReadingCheckpoint()

@@ -26,8 +26,8 @@ final class ReaderChapterHistoryUITests: XCTestCase {
         let read = app.buttons["本机打开的当前章"]
         XCTAssertTrue(read.waitForExistence(timeout: 5))
         XCTAssertEqual(read.value as? String, "已阅读")
-        XCTAssertEqual(app.buttons["未曾打开的前章"].value as? String, "未读完")
-        XCTAssertEqual(app.buttons["尚未打开的后章"].value as? String, "未读完")
+        XCTAssertEqual(app.buttons["未曾打开的前章"].value as? String, "无已读记录")
+        XCTAssertEqual(app.buttons["尚未打开的后章"].value as? String, "无已读记录")
         #else
         throw XCTSkip("The isolated fixture runs only in a simulator.")
         #endif

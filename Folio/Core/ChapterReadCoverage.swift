@@ -16,6 +16,12 @@ struct ChapterReadCoverage: Codable, Equatable, Sendable {
         return index < spans.count && spans[index].start <= span.start
     }
 
+    func overlaps(_ span: Span) -> Bool {
+        guard span.start >= 0, span.end > span.start else { return false }
+        let index = firstEnding(atLeast: span.start + 1)
+        return index < spans.count && spans[index].start < span.end
+    }
+
     @discardableResult
     mutating func insert(_ span: Span) -> Bool {
         guard span.start >= 0, span.end > span.start, !contains(span) else { return false }

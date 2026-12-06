@@ -56,6 +56,33 @@ final class ShelfContinuityUITests: XCTestCase {
     }
 
     @MainActor
+    func testDirectoryFilterClearRestoresBrowsingViewportNotReadingChapter() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = launch(["-folio-test-long-directory"])
+        app.buttons["排版测试用书"].tap()
+        XCTAssertTrue(app.staticTexts["reader.progress"].waitForExistence(timeout: 12))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        app.buttons["目录"].tap()
+        XCTAssertTrue(waitForHittable(app.buttons["directory.chapter.45"]))
+        for _ in 0..<3 { app.swipeUp(velocity: .slow) }
+        XCTAssertFalse(app.buttons["directory.chapter.45"].isHittable)
+        let visible = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "directory.chapter."))
+            .allElementsBoundByIndex.filter { $0.isHittable }
+        XCTAssertGreaterThan(visible.count, 2)
+        let middleID = visible[visible.count / 2].identifier
+        let field = app.searchFields.firstMatch
+        field.tap(); field.typeText("12\n")
+        XCTAssertTrue(waitForHittable(app.buttons["directory.chapter.12"]))
+        app.buttons["清空并返回目录"].tap()
+        XCTAssertTrue(waitForHittable(app.buttons[middleID]), app.debugDescription)
+        XCTAssertFalse(app.buttons["directory.chapter.45"].isHittable)
+        #else
+        throw XCTSkip("Uses isolated simulator fixtures.")
+        #endif
+    }
+
+    @MainActor
     private func launch(_ flags: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-folio-test-reader", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + flags

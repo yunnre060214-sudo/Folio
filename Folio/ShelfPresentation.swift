@@ -77,8 +77,11 @@ struct ShelfBookLabel: View {
     }
 
     var progressLabel: String {
-        if book.position <= 0 { return "未读" }
-        return book.progress.formatted(.percent.precision(.fractionLength(0)))
+        let state = ShelfReadingState(book)
+        if state == .savedPosition || (state == .reading && book.position > 0) {
+            return state.label + " " + book.progress.formatted(.percent.precision(.fractionLength(0)))
+        }
+        return state.label
     }
 
     private var row: some View {
@@ -97,7 +100,7 @@ struct ShelfBookLabel: View {
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 6) {
-                Text(progressLabel).font(.footnote.monospacedDigit())
+                Text(progressLabel).font(.footnote.monospacedDigit()).multilineTextAlignment(.trailing)
                 if book.position > 0 {
                     GeometryReader { proxy in
                         Capsule().fill(FolioColors.rule)
@@ -137,14 +140,16 @@ struct ShelfBookLabel: View {
                         pin.padding(6).background(FolioColors.paper, in: Circle()).padding(5)
                     }
                 }
-            HStack(spacing: 5) {
-                Text(book.format.name).lineLimit(1).minimumScaleFactor(0.75)
-                Spacer(minLength: 0)
-                Text(progressLabel).monospacedDigit().lineLimit(1)
-            }
-            .font(.caption2)
+            Text(book.title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(2, reservesSpace: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text([book.author, book.format.name].filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(FolioColors.secondaryInk).lineLimit(1)
+            Text(progressLabel).font(.caption.monospacedDigit()).lineLimit(2)
         }
         .task(id: coverURL) {
+            image = nil
             guard let coverURL else { return }
             let data = await Task.detached(priority: .utility) { try? Data(contentsOf: coverURL) }.value
             guard !Task.isCancelled else { return }
@@ -180,12 +185,13 @@ struct ShelfBookLabel: View {
 }
 
 struct BookMetadataEditor: View {
-    let save: (String, String) -> Void
+    let save: (String, String) -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
     @State private var author: String
 
-    init(book: Book, save: @escaping (String, String) -> Void) {
+    @State private var saveFailed = false
+    init(book: Book, save: @escaping (String, String) -> Bool) {
         self.save = save
         _title = State(initialValue: book.title)
         _author = State(initialValue: book.author)
@@ -196,6 +202,7 @@ struct BookMetadataEditor: View {
             Form {
                 TextField("书名", text: $title)
                 TextField("作者", text: $author)
+                if saveFailed { Text("未保存，可重试。输入的内容仍在。").font(.footnote) }
             }
             .scrollContentBackground(.hidden)
             .background(FolioColors.paper)
@@ -204,8 +211,8 @@ struct BookMetadataEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        save(cleanTitle, author.trimmingCharacters(in: .whitespacesAndNewlines))
-                        dismiss()
+                        if save(cleanTitle, author.trimmingCharacters(in: .whitespacesAndNewlines)) { dismiss() }
+                        else { saveFailed = true }
                     }
                     .disabled(cleanTitle.isEmpty)
                 }

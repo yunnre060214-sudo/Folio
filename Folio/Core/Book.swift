@@ -103,12 +103,23 @@ struct BookDocument: Codable, Sendable {
             guard result.location != NSNotFound, result.length > 0 else { break }
             if hits.count == limit { return SearchPage(hits: hits, nextOffset: result.location) }
 
-            let start = max(0, result.location - 16)
-            let end = min(source.length, NSMaxRange(result) + 26)
-            let snippetRange = source.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: end - start))
-            let excerpt = source.substring(with: snippetRange).replacingOccurrences(of: "\n", with: " ")
-            let match = NSRange(location: result.location - snippetRange.location, length: result.length)
-            hits.append(SearchHit(offset: result.location, excerpt: excerpt, match: match))
+            let chapter = index(containing: result.location)
+            let lower = chapters.indices.contains(chapter) ? chapters[chapter].start : 0
+            let upper = chapter + 1 < chapters.count ? chapters[chapter + 1].start : source.length
+            // Never show an unrelated preceding chapter as context. Limit pasted long
+            // queries in the row, but preserve the full canonical match for navigation.
+            let left = max(lower, result.location - 32)
+            let displayedEnd = min(NSMaxRange(result), result.location + 88)
+            let right = displayedEnd < NSMaxRange(result) ? displayedEnd : max(NSMaxRange(result), min(upper, NSMaxRange(result) + 48))
+            let window = source.rangeOfComposedCharacterSequences(for: NSRange(location: left, length: right - left))
+            let prefix = window.location > lower ? "…" : ""
+            let suffix = NSMaxRange(window) < upper || NSMaxRange(window) < NSMaxRange(result) ? "…" : ""
+            let excerpt = prefix + source.substring(with: window)
+                .replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\t", with: " ") + suffix
+            let match = NSRange(location: prefix.utf16.count + result.location - window.location,
+                                length: min(NSMaxRange(result), NSMaxRange(window)) - result.location)
+            hits.append(SearchHit(sourceRange: result, excerpt: excerpt, match: match))
             cursor = NSMaxRange(result)
         }
         return SearchPage(hits: hits, nextOffset: nil)
@@ -134,9 +145,11 @@ struct SearchPage: Sendable {
 }
 
 struct SearchHit: Identifiable, Sendable {
-    let offset: Int
+    let sourceRange: NSRange
     let excerpt: String
+    /// Match within the shortened preview, not the length or location in the source.
     let match: NSRange
+    var offset: Int { sourceRange.location }
     var id: Int { offset }
 }
 
@@ -155,6 +168,9 @@ struct Book: Identifiable, Codable, Equatable {
     var chapterReadCoverage: ChapterReadCoverage?
     /// Canonical UTF-16 location before a temporary navigation away from the text.
     var returnPosition: Int? = nil
+
+    // Missing in older libraries: the import-time date was never proof of opening.
+    var readerOpened: Bool? = false
 
     var progress: Double {
         min(1, Double(max(position, 0)) / Double(max(length - 1, 1)))
