@@ -72,13 +72,15 @@ final class ReaderPatchUITests: XCTestCase {
         let field = app.textFields["fonts.alias"]
         XCTAssertTrue(field.waitForExistence(timeout: 5)); field.tap(); field.typeText("Night Serif")
         app.buttons["保存"].tap()
-        let renamed = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Night Serif")).firstMatch
-        XCTAssertTrue(renamed.waitForExistence(timeout: 5))
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        XCTAssertTrue(details.label.contains("Night Serif"), "The managed face must show the saved alias.")
         app.buttons["fonts.manage.done"].tap()
         let choice = app.buttons["Night Serif"]
         XCTAssertTrue(choice.waitForExistence(timeout: 5)); choice.tap()
         XCTAssertEqual(row.value as? String, "Night Serif")
-        row.tap(); manage.tap(); renamed.tap(); app.buttons["恢复原名"].tap()
+        row.tap(); manage.tap()
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        details.tap(); app.buttons["恢复原名"].tap()
         XCTAssertTrue(details.waitForExistence(timeout: 5))
         XCTAssertFalse(details.label.contains("Night Serif"))
         app.buttons["fonts.manage.done"].tap()

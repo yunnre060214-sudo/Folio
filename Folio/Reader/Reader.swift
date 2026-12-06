@@ -798,6 +798,8 @@ struct Reader: View {
             done: closeTypography,
             commit: saveTypography
         )
+        .accessibilityHidden(managingFonts || importingFont)
+        .allowsHitTesting(!managingFonts && !importingFont)
     }
 
     private func saveTypography() {
