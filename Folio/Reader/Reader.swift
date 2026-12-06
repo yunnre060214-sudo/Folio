@@ -637,10 +637,18 @@ struct Reader: View {
             if let pick = crossPageSelection {
                 let start = endpointLabel(pick.anchor)
                 let end = pick.endpoint.map(endpointLabel)
-                Text(end.map { "起点 " + start + "　终点 " + $0 } ?? ("起点 " + start + "　翻页后长按终点"))
-                    .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14).padding(.top, 6)
-                    .accessibilityIdentifier("cross.status")
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(end.map { "起点 " + start + "　终点 " + $0 } ?? ("起点 " + start + "　翻页后长按终点"))
+                        .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("cross.status")
+                    if let pagination {
+                        let label = "\(pageIndex + 1) / \(pagination.pages.count)"
+                        Text(label).monospacedDigit().fixedSize()
+                            .accessibilityLabel("选区所在页").accessibilityValue(label)
+                            .accessibilityIdentifier("cross.chapterPage")
+                    }
+                }
+                .font(.caption).padding(.horizontal, 14).padding(.top, 6)
                 HStack(spacing: 0) {
                     Button { turn(-1) } label: { FolioIcon("chevron.left") }
                         .accessibilityLabel("选择上一页").disabled(pageIndex == 0 && chapterIndex == 0)

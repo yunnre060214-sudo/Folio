@@ -67,8 +67,9 @@ final class ReaderMarksUITests: XCTestCase {
         XCTAssertTrue(cross.waitForExistence(timeout: 4), app.debugDescription); cross.tap()
         let next = app.buttons["选择下一页"]
         XCTAssertTrue(next.waitForExistence(timeout: 4)); next.tap()
-        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "2 / "), object: page)
-        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 8), .completed)
+        let selectionPage = app.staticTexts["cross.chapterPage"]
+        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "2 / "), object: selectionPage)
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 8), .completed, app.debugDescription)
         holdText()
         let highlight = app.buttons["cross.highlight"]
         if !highlight.waitForExistence(timeout: 2) { holdText(64, 19) }
