@@ -718,19 +718,25 @@ struct PageText: UIViewRepresentable {
     let searchMatch: NSRange?
     let canSplit: Bool
     let selectingAcrossPages: Bool
+    let selectionEpoch: Int
     let selectedRange: NSRange?
     var onMark: (ReadingMark.Kind, NSRange) -> Void
     var onSplit: (Int) -> Void
     var beginCrossPageSelection: (NSRange) -> Void
     var selectEndpoint: (NSRange) -> Void
-    var selectionChanged: (Bool) -> Void
+    var selectionChanged: (NSRange?) -> Void
+    var captureStart: (NSRange) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeUIView(context: Context) -> ReadingPageView {
         let view = ReadingPageView()
         view.textView.delegate = context.coordinator
-        view.addGestureRecognizer(context.coordinator.endpointPress)
+        let hold = context.coordinator.endpointPress
+        hold.delegate = context.coordinator
+        hold.cancelsTouchesInView = false
+        hold.delaysTouchesBegan = false
+        view.addGestureRecognizer(hold)
         return view
     }
 
@@ -745,8 +751,9 @@ struct PageText: UIViewRepresentable {
         view.setPageSize(size)
         let textView = view.textView
         textView.tintColor = paper.ink
-        if coordinator.endpointPress.isEnabled != selectingAcrossPages {
-            coordinator.endpointPress.isEnabled = selectingAcrossPages
+        if previous.selectionEpoch != selectionEpoch {
+            textView.selectedRange = NSRange(location: 0, length: 0)
+            textView.resignFirstResponder()
         }
         // Keep UITextView's selection interaction installed while the page handles the endpoint press.
         if textView.isUserInteractionEnabled == selectingAcrossPages {
@@ -767,7 +774,7 @@ struct PageText: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: PageText
         var didRender = false
         lazy var endpointPress = UILongPressGestureRecognizer(target: self, action: #selector(longPressEndpoint(_:)))
@@ -777,11 +784,29 @@ struct PageText: UIViewRepresentable {
         @objc private func longPressEndpoint(_ gesture: UILongPressGestureRecognizer) {
             guard gesture.state == .began, let view = gesture.view as? ReadingPageView,
                   let range = view.character(at: gesture.location(in: view.textView)) else { return }
-            parent.selectEndpoint(range)
+            if parent.selectingAcrossPages {
+                parent.selectEndpoint(range)
+            } else {
+                // Keep native handles and edit menu, but do not rely on iOS showing the
+                // edit menu for a stationary press at a line edge.
+                let text = view.textView
+                let existing = text.selectedRange
+                let start = existing.length > 0 && NSLocationInRange(range.location, existing) ? existing : range
+                if start == range {
+                    text.becomeFirstResponder()
+                    text.selectedRange = start
+                }
+                parent.captureStart(start)
+            }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            gestureRecognizer === endpointPress
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            let selected = textView.selectedRange.length > 0
+            let selected: NSRange? = textView.selectedRange.length > 0 ? textView.selectedRange : nil
             DispatchQueue.main.async { self.parent.selectionChanged(selected) }
         }
 

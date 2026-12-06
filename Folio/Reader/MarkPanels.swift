@@ -32,14 +32,24 @@ struct MarksPanel: View {
                 } else {
                     List(items) { row in
                         HStack(spacing: 8) {
-                            Button { if row.located { jump(row.mark.offset) } else { detail = row.id } } label: {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Label(row.mark.kind.title, systemImage: row.mark.kind.icon).font(.caption.weight(.semibold))
-                                    Text(row.location).font(.caption).foregroundStyle(.secondary)
-                                    Text(preview(row.mark)).lineLimit(3)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label(row.mark.kind.title, systemImage: row.mark.kind.icon).font(.caption.weight(.semibold))
+                                Text(row.location).font(.caption).foregroundStyle(.secondary)
+                                Text(preview(row.mark)).lineLimit(3)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            .gesture(LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
+                                .exclusively(before: TapGesture()).onEnded { gesture in
+                                    switch gesture {
+                                    case .first(true): recordOptions(row)
+                                    case .first(false): break
+                                    case .second: activate(row)
+                                    }
+                                })
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { activate(row) }
+                            .accessibilityAction(named: Text("记录操作")) { recordOptions(row) }
                             .accessibilityIdentifier("marks.jump." + row.id.uuidString)
                             .accessibilityHint(row.located ? "跳转到原文" : "查看保留的记录")
                             Button { detail = row.id } label: {
@@ -85,6 +95,17 @@ struct MarksPanel: View {
                 }
             }
         }
+    }
+
+    private func activate(_ row: MarkIndex.Row) {
+        if row.located { jump(row.mark.offset) } else { detail = row.id }
+    }
+
+    private func recordOptions(_ row: MarkIndex.Row) {
+        var choices = [FolioChoice(title: "查看详情", icon: "info.circle") { detail = row.id }]
+        if row.mark.kind == .note { choices.append(FolioChoice(title: "编辑笔记", icon: "pencil") { edit(row.mark) }) }
+        choices.append(FolioChoice(title: "删除", icon: "trash", isDestructive: true) { confirmRemoval(row) })
+        options(title: row.mark.kind.title, detail: row.location, choices: choices)
     }
 
     private func block(_ title: String, _ content: String) -> some View {

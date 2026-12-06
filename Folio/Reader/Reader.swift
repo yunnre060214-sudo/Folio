@@ -109,7 +109,8 @@ struct Reader: View {
     @AppStorage("folio.pageTapZone") private var tapZone = PageTapZone.edges
     @AppStorage("folio.pageTurnHaptics") private var turnHaptics = false
     @State private var document: BookDocument
-    @State private var markIndex: MarkIndex
+    @State private var markIndex = MarkIndex.empty
+    @State private var didIndexMarks = false
     @State private var book: Book
     @State private var position: Int
     @State private var positionBeforeJump: Int?
@@ -119,6 +120,8 @@ struct Reader: View {
     @State private var pageIndex = 0
     @State private var controls = false
     @State private var selection = false
+    @State private var selectionSnapshot: NSRange?
+    @State private var selectionEpoch = 0
     @State private var crossPageSelection: CrossPageSelection?
     @State private var bookmarkPull: CGFloat = 0
     @State private var panel: Panel?
@@ -152,7 +155,6 @@ struct Reader: View {
 
     init(book: Book, content: ReadingContent, cache: PaginationCache, preview: Bool) {
         _book = State(initialValue: book)
-        _markIndex = State(initialValue: MarkIndex(marks: book.marks, document: content.document, source: content.source))
         _document = State(initialValue: content.document)
         let progress = ReadingProgress(source: content.source)
         _position = State(initialValue: progress.aligned(book.position))
@@ -195,6 +197,8 @@ struct Reader: View {
                         layoutRetryBar(failedLayout)
                     } else if crossPageSelection != nil {
                         crossPageBar
+                    } else if let snapshot = selectionSnapshot, !editingTypography, panel == nil, markDraft == nil {
+                        selectionActions(snapshot)
                     } else if editingTypography {
                         typographyPanel
                             .frame(height: panelHeight)
@@ -216,6 +220,12 @@ struct Reader: View {
                     if let preload { await preloadAdjacentChapters(preload) }
                 }
         }
+        .onAppear {
+            if !didIndexMarks {
+                markIndex = MarkIndex(marks: book.marks, document: document, source: source)
+                didIndexMarks = true
+            }
+        }
         .folioInterfaceAppearance(library.appearance.interface)
         .task(id: searchMatch) {
             guard let match = searchMatch else { return }
@@ -224,6 +234,7 @@ struct Reader: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
+                if selectionSnapshot != nil { clearCapturedSelection() }
                 saveTypography()
                 cancelTransientPaging()
                 paginationCache.cancelWork()
@@ -340,7 +351,7 @@ struct Reader: View {
                                       revision: .init(layout: layout.id, pageIndex: index, showsCaption: showsCaption,
                                                       paper: paper, marks: marks, searchMatch: match,
                                                       selectingAcrossPages: selectingAcrossPages, selectedRange: selectedRange,
-                                                      increasedContrast: contrast == .increased),
+                                                      increasedContrast: contrast == .increased, selectionEpoch: selectionEpoch),
                                       interactive: interactive, accessible: accessible,
                                       content: page(layout, index: index, paper: paper, marks: marks, showsCaption: showsCaption,
                                                     searchMatch: match, selectingAcrossPages: selectingAcrossPages,
@@ -405,11 +416,13 @@ struct Reader: View {
             PageText(pagination: pagination, index: index, marks: marks,
                      size: bodySize, paper: paper, increasedContrast: contrast == .increased, searchMatch: searchMatch,
                      canSplit: book.format != .epub,
-                     selectingAcrossPages: selectingAcrossPages, selectedRange: selectedRange,
+                     selectingAcrossPages: selectingAcrossPages, selectionEpoch: selectionEpoch, selectedRange: selectedRange,
                      onMark: { kind, range in
+                         clearCapturedSelection()
                          makeMark(kind, range: pagination.sourceSelection(on: index, range: range))
                      },
                      onSplit: { offset in
+                         clearCapturedSelection()
                          chapterName = ""
                          chapterEdit = .split(pagination.sourceSelection(on: index,
                              range: NSRange(location: offset, length: 0)).location)
@@ -418,9 +431,7 @@ struct Reader: View {
                          guard isActive(), navigation == nil, landingPage == nil else { return }
                          let anchor = pagination.sourceSelection(on: index, range: range)
                          guard anchor.length > 0 else { return }
-                         selection = false
-                         controls = false
-                         crossPageSelection = CrossPageSelection(anchor: anchor)
+                         beginCross(anchor)
                      },
                      selectEndpoint: { range in
                          guard isActive(), navigation == nil, landingPage == nil else { return }
@@ -429,9 +440,21 @@ struct Reader: View {
                      },
                      selectionChanged: { selected in
                          if isActive(), crossPageSelection == nil {
-                             selection = selected
-                             if selected { pagingTouch?.ownedByTextSelection = true }
+                             selection = selected != nil
+                             if let selected, selected.location >= 0, selected.location < pagination.pages[index].length,
+                                selected.length <= pagination.pages[index].length - selected.location {
+                                 pagingTouch?.ownedByTextSelection = true
+                                 // Only an intentional hold installs the persistent bar.
+                                 if selectionSnapshot != nil {
+                                     selectionSnapshot = pagination.sourceSelection(on: index, range: selected)
+                                 }
+                             }
                          }
+                     }, captureStart: { local in
+                         guard isActive(), navigation == nil, landingPage == nil, crossPageSelection == nil else { return }
+                         pagingTouch?.ownedByTextSelection = true
+                         selectionSnapshot = pagination.sourceSelection(on: index, range: local)
+                         controls = false
                      })
                 .frame(width: bodySize.width, height: bodySize.height)
                 .offset(x: geometry.leftMargin, y: bodyTop)
@@ -583,12 +606,38 @@ struct Reader: View {
         .overlay(alignment: .top) { ReaderChromeRule() }
     }
 
+    private func clearCapturedSelection() {
+        selectionSnapshot = nil
+        selection = false
+        selectionEpoch &+= 1
+    }
+
+    private func beginCross(_ span: NSRange) {
+        guard span.length > 0 else { return }
+        clearCapturedSelection()
+        controls = false
+        crossPageSelection = CrossPageSelection(anchor: span)
+    }
+
+    private func selectionActions(_ span: NSRange) -> some View {
+        HStack(spacing: 4) {
+            crossAction("划线", id: "start.highlight") { clearCapturedSelection(); makeMark(.highlight, range: span) }
+            crossAction("笔记", id: "start.note") { clearCapturedSelection(); makeMark(.note, range: span) }
+            crossAction("跨页选择", id: "start.extend") { beginCross(span) }
+            Button { clearCapturedSelection() } label: { FolioIcon("xmark") }.accessibilityLabel("取消选区")
+        }
+        .buttonStyle(.plain).foregroundStyle(FolioColors.ink)
+        .padding(.horizontal, 12)
+        .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) { ReaderChromeRule() }
+    }
+
     private var crossPageBar: some View {
         VStack(spacing: 0) {
             if let pick = crossPageSelection {
-                let start = document.chapters[document.index(containing: pick.anchor.location)].displayTitle
-                let end = pick.endpoint.map { document.chapters[document.index(containing: $0.location)].displayTitle }
-                Text(end.map { "起点：" + start + "　终点：" + $0 } ?? ("起点：" + start + "　翻页后长按终点"))
+                let start = endpointLabel(pick.anchor)
+                let end = pick.endpoint.map(endpointLabel)
+                Text(end.map { "起点 " + start + "　终点 " + $0 } ?? ("起点 " + start + "　翻页后长按终点"))
                     .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.top, 6)
                     .accessibilityIdentifier("cross.status")
@@ -618,6 +667,16 @@ struct Reader: View {
         .padding(.horizontal, 6)
         .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) { ReaderChromeRule() }
+    }
+
+    private func endpointLabel(_ range: NSRange) -> String {
+        let index = document.index(containing: range.location)
+        let chapter = document.chapters[index].displayTitle
+        guard range.location >= 0, range.location < source.length, range.length > 0 else { return chapter }
+        let count = min(8, range.length, source.length - range.location)
+        let preview = source.rangeOfComposedCharacterSequences(for: NSRange(location: range.location, length: count))
+        let sample = source.substring(with: preview).trimmingCharacters(in: .whitespacesAndNewlines)
+        return sample.isEmpty ? chapter : "「" + sample + "」"
     }
 
     private func crossAction(_ title: String, id: String, action: @escaping () -> Void) -> some View {
@@ -847,6 +906,7 @@ struct Reader: View {
     private func open(_ target: Panel) {
         focusedBookmarks = nil
         if typographyOpen { closeTypography() }
+        if selectionSnapshot != nil { clearCapturedSelection() }
         searchMatch = nil
         panel = target
     }
@@ -868,7 +928,7 @@ struct Reader: View {
     // Navigation, previews, transient swipes, or a panel hiding the page do not count.
     private func settledChapterExposure(geometry: PageGeometry) -> ChapterReadCoverage.Span? {
         guard scenePhase == .active, !typographyOpen, typographyPreview == nil, panel == nil,
-              markDraft == nil, chapterEdit == nil, crossPageSelection == nil, !selection, !managingFonts, !importingFont, library.error == nil,
+              markDraft == nil, chapterEdit == nil, crossPageSelection == nil, selectionSnapshot == nil, !selection, !managingFonts, !importingFont, library.error == nil,
               navigation == nil, landingPage == nil, pagingTouch == nil, displayedRevision == documentRevision,
               let page = currentPage, page.layout.geometry == geometry else { return nil }
         let layout = page.layout
@@ -1137,7 +1197,7 @@ struct Reader: View {
     }
 
     private func canPullBookmark(_ touch: PagingTouch, width: CGFloat) -> Bool {
-        !controls && !typographyOpen && !selection && crossPageSelection == nil && navigation == nil &&
+        !controls && !typographyOpen && !selection && selectionSnapshot == nil && crossPageSelection == nil && navigation == nil &&
         panel == nil && markDraft == nil && chapterEdit == nil && !importingFont && !managingFonts &&
         touch.interruptedPage == nil && currentPage != nil &&
         abs(touch.start - CGFloat(settledPageNumber) * width) < 1
@@ -1233,6 +1293,7 @@ struct Reader: View {
         if let searchMatch, NSIntersectionRange(searchMatch, target.layout.sourceRange(of: target.index)).length == 0 {
             self.searchMatch = nil
         }
+        if selectionSnapshot != nil { clearCapturedSelection() }
         persist(target.id)
         failedLayout = nil
         shedSpeculation = false
@@ -1260,6 +1321,7 @@ struct Reader: View {
         panel = nil
         controls = false
         crossPageSelection = nil
+        if selectionSnapshot != nil { clearCapturedSelection() }
         cancelTransientPaging()
         navigation = Navigation(target: .position(min(max(0, offset), max(0, source.length - 1))),
                                 history: history, searchMatch: searchMatch)

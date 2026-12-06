@@ -97,6 +97,25 @@ final class ReadingDurabilityTests: XCTestCase {
         XCTAssertEqual(Library(root: root).book(id)?.position, 48)
     }
 
+    @MainActor
+    func testDraftSurvivesFailedInventoryWriteAndRetriesOnSameUUID() throws {
+        let root = try makeLegacyLibrary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lib = Library(root: root)
+        let old = try XCTUnwrap(lib.book(id)?.marks.first)
+        var draft = NoteDraft(old)
+        draft.text = "重试时保留的草稿"
+        let restore = try obstructPrimary(in: root)
+        func write(_ mark: ReadingMark) -> Bool {
+            lib.change(id) { b in b.marks = b.marks.map { $0.id == mark.id ? mark : $0 } }
+        }
+        XCTAssertFalse(draft.commit(write)); XCTAssertTrue(draft.failed)
+        XCTAssertEqual(lib.book(id)?.marks, [old]); XCTAssertEqual(draft.text, "重试时保留的草稿")
+        try restore(); XCTAssertTrue(draft.commit(write))
+        let saved = try XCTUnwrap(Library(root: root).book(id)?.marks.first)
+        XCTAssertEqual(saved.id, old.id); XCTAssertEqual(saved.offset, old.offset); XCTAssertEqual(saved.note, draft.text)
+    }
+
     private func makeLegacyLibrary() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

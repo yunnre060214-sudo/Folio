@@ -58,25 +58,21 @@ final class ReaderMarksUITests: XCTestCase {
         XCTAssertTrue(page.waitForExistence(timeout: 12))
         let text = app.descendants(matching: .any).matching(identifier: "reading-text").firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 5))
-        func holdText() {
-            let spot = text.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: 62, dy: 39))
-            spot.press(forDuration: 0.95)
+        func holdText(_ dx: CGFloat = 86, _ dy: CGFloat = 12) {
+            text.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: dx, dy: dy)).press(forDuration: 0.95)
         }
         holdText()
-        let cross = app.buttons["跨页选择"]
-        if !cross.waitForExistence(timeout: 3) {
-            let more = app.buttons.matching(NSPredicate(format: "label IN %@", ["Next", "更多", "下一项", "下一页"])).firstMatch
-            if more.exists { more.tap() }
-        }
-        XCTAssertTrue(cross.waitForExistence(timeout: 4)); cross.tap()
+        let cross = app.buttons["cross.start.extend"]
+        if !cross.waitForExistence(timeout: 2) { holdText(64, 19) }
+        XCTAssertTrue(cross.waitForExistence(timeout: 4), app.debugDescription); cross.tap()
         let next = app.buttons["选择下一页"]
         XCTAssertTrue(next.waitForExistence(timeout: 4)); next.tap()
         let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", "2 / "), object: page)
         XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 8), .completed)
         holdText()
         let highlight = app.buttons["cross.highlight"]
-        XCTAssertTrue(highlight.waitForExistence(timeout: 5)); highlight.tap()
+        if !highlight.waitForExistence(timeout: 2) { holdText(64, 19) }
+        XCTAssertTrue(highlight.waitForExistence(timeout: 5), app.debugDescription); highlight.tap()
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.44)).tap()
         app.buttons["书签、划线与笔记"].tap()
         let found = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "marks.jump.", "划线")).firstMatch

@@ -13,6 +13,9 @@ struct MarkIndex {
             return ordinal.map { chapter + " · 书签 " + String($0) } ?? chapter
         }
     }
+    static let empty = MarkIndex(rows: [], validIDs: [])
+    private init(rows: [Row], validIDs: Set<UUID>) { self.rows = rows; self.validIDs = validIDs }
+
     let rows: [Row]
     let validIDs: Set<UUID>
 

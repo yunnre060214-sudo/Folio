@@ -27,6 +27,7 @@ struct ReadingSurfacePage<Content: View> {
         let selectingAcrossPages: Bool
         let selectedRange: NSRange?
         var increasedContrast = false
+        var selectionEpoch = 0
     }
 
     let id: Int
