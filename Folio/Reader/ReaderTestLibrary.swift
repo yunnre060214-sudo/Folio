@@ -27,7 +27,14 @@ import Foundation
         let document: BookDocument
         let position: Int
         let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("-folio-test-long-directory") {
+        if arguments.contains("-folio-test-page-totals") {
+            let first = String(repeating: "窗外的雨停了。她合上书，又翻开了下一页。\n", count: 450)
+            let last = "这是第二章的最后一句。"
+            position = 0
+            document = BookDocument(text: first + last, chapters: [
+                Chapter(start: 0, bodyStart: 0, number: "第一章", title: "长章", opensPage: true),
+                Chapter(start: first.utf16.count, bodyStart: first.utf16.count, number: "第二章", title: "短章", opensPage: true)])
+        } else if arguments.contains("-folio-test-long-directory") {
             var chapters: [Chapter] = []
             var text = ""
             var start = 0
@@ -77,7 +84,19 @@ import Foundation
         } catch {
             preconditionFailure("Unable to create isolated reader UI fixture: \(error)")
         }
-        return Library(root: root)
+        let library = Library(root: root)
+        // The synthetic 976-byte test face lives in the UI-test runner bundle,
+        // never in the application or published IPA.
+        if arguments.contains("-folio-test-font-alias"),
+           let raw = ProcessInfo.processInfo.environment["FOLIO_QA_FACE"],
+           raw.count < 4_096, let data = Data(base64Encoded: raw) {
+            let fixture = root.appendingPathComponent("qa-font.ttf")
+            do {
+                try data.write(to: fixture)
+                _ = try library.importFont(fixture)
+            } catch { preconditionFailure("Synthetic font fixture: \(error)") }
+        }
+        return library
     }
 }
 #endif

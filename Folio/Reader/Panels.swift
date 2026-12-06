@@ -121,6 +121,8 @@ private struct DefaultTypographyPage: View {
         ReaderTypographyPanel(draft: $draft, fonts: library.fonts,
                               importFont: { importingFont = true }, manageFonts: { managingFonts = true },
                               commit: save)
+            .accessibilityHidden(managingFonts || importingFont)
+            .allowsHitTesting(!managingFonts && !importingFont)
             .folioPanelTitle("通用排版")
             .onDisappear(perform: save)
             .onChange(of: phase) { _, state in if state != .active { save() } }
@@ -145,7 +147,7 @@ private struct DefaultTypographyPage: View {
                 NavigationStack {
                     ImportedFontsPanel()
                         .toolbar { ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { managingFonts = false }
+                            Button("完成") { managingFonts = false }.accessibilityIdentifier("fonts.manage.done")
                         } }
                 }
                 .folioOptionHost()

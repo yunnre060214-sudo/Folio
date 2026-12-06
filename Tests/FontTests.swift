@@ -124,6 +124,50 @@ final class FontTests: XCTestCase {
         XCTAssertLessThan(widths[1], widths[2])
     }
 
+    @MainActor
+    func testAliasesPersistWithoutChangingIdentityScopeOrFontBytes() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "FolioQATest", withExtension: "ttf"))
+        let lib = Library(root: root)
+        let original = try lib.importFont(fixture)
+        var settings = ReadingSettings(); settings.fontName = original.name
+        lib.set(settings)
+        try lib.setDisplayName("  我的宋体  ", for: original)
+        XCTAssertEqual(lib.displayName(for: original), "我的宋体")
+        XCTAssertEqual(try Data(contentsOf: fixture), try Data(contentsOf: original.file))
+        XCTAssertEqual(lib.settings.font(size: 21).fontName, original.name)
+        XCTAssertThrowsError(try lib.setDisplayName("甲\n乙", for: original))
+        XCTAssertThrowsError(try lib.setDisplayName(String(repeating: "甲", count: 49), for: original))
+        XCTAssertThrowsError(try lib.setDisplayName(ReadingSettings.systemFontLabel, for: original))
+        let reopened = Library(root: root)
+        XCTAssertEqual(reopened.displayName(for: original), "我的宋体")
+        XCTAssertEqual(reopened.settings.fontName, original.name)
+        try reopened.setDisplayName("", for: original)
+        XCTAssertEqual(reopened.displayName(for: original), original.label)
+        try reopened.setDisplayName("另一个名字", for: original)
+        try reopened.removeFont(original)
+        let reimport = try reopened.importFont(fixture)
+        XCTAssertEqual(reimport.name, original.name)
+        XCTAssertEqual(reopened.displayName(for: reimport), original.label)
+        XCTAssertNotEqual(reimport.aliasKey, original.aliasKey)
+        try reopened.removeFont(reimport)
+    }
+
+    @MainActor
+    func testFailedAliasWriteKeepsDisplayedAndSelectedFaceUnchanged() throws {
+        let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "FolioQATest", withExtension: "ttf"))
+        let lib = Library(root: root); let face = try lib.importFont(fixture)
+        defer { try? lib.removeFont(face) }
+        var settings = ReadingSettings(); settings.fontName = face.name; lib.set(settings)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("font-display-names.json"),
+                                                withIntermediateDirectories: true)
+        XCTAssertThrowsError(try lib.setDisplayName("不应留下", for: face))
+        XCTAssertEqual(lib.displayName(for: face), face.label)
+        XCTAssertEqual(lib.settings.fontName, face.name)
+    }
+
     private func makeRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
