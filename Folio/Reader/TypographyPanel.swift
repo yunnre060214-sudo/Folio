@@ -17,11 +17,17 @@ struct ReaderTypographyPanel: View {
     @EnvironmentObject private var library: Library
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var section = Section.text
+    @State private var showingTypefaces = false
     @Environment(\.folioOptions) private var options
 
     private enum Confirmation { case reset, followDefault }
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if showingTypefaces { fontPicker }
+        else { settingsBody }
+    }
+
+    private var settingsBody: some View {
         VStack(spacing: 0) {
             if let bookOnly, let done {
                 HStack(spacing: 8) {
@@ -232,28 +238,75 @@ struct ReaderTypographyPanel: View {
         }.padding(.vertical, 8)
     }
 
+    private var bodyFonts: [FontFace] { fonts.filter { EditorialFaces.Role(rawValue: $0.name) == nil } }
+
     private var fontMenu: some View {
-        let bodyFonts = fonts.filter { EditorialFaces.Role(rawValue: $0.name) == nil }
-        let selected = bodyFonts.first { $0.name == draft.fontName }?.label ?? ReadingSettings.systemFontLabel
-        return Button {
-            let system = FolioChoice(title: ReadingSettings.systemFontLabel,
-                                     isSelected: draft.fontName == ReadingSettings.systemFontName) {
-                immediate($draft.fontName).wrappedValue = ReadingSettings.systemFontName
-            }
-            var choices: [FolioChoice] = [system] + bodyFonts.map { face in
-                FolioChoice(title: face.label, isSelected: draft.fontName == face.name) {
-                    immediate($draft.fontName).wrappedValue = face.name
+        let selected = bodyFonts.first { $0.name == draft.fontName }.map { library.displayName(for: $0) } ?? ReadingSettings.systemFontLabel
+        return Button { showingTypefaces = true } label: { menuLabel("字体", selected) }
+            .buttonStyle(.plain).accessibilityLabel("字体").accessibilityValue(selected)
+            .accessibilityHint("选择正文字体，或管理本机字体")
+    }
+
+    // One page within the existing typography footprint. There is no interim
+    // options popover to dismiss before opening Files or the font library.
+    private var fontPicker: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button { showingTypefaces = false } label: {
+                    Label("排版", systemImage: "chevron.left").frame(minHeight: 44)
                 }
+                .accessibilityLabel("返回排版")
+                Spacer()
+                Text("正文字体").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if let done { Button("完成", action: done).frame(minWidth: 44, minHeight: 44) }
+                else { Color.clear.frame(width: 44, height: 1).accessibilityHidden(true) }
             }
-            choices.append(FolioChoice(title: "导入字体文件", icon: "plus", action: importFont))
-            if !fonts.isEmpty {
-                choices.append(FolioChoice(title: "管理已导入字体", icon: "textformat", action: manageFonts))
+            FolioDivider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                    fontChoice(ReadingSettings.systemFontLabel, key: ReadingSettings.systemFontName)
+                    ForEach(bodyFonts) { face in
+                        fontChoice(library.displayName(for: face), key: face.name)
+                    }
+                    if bodyFonts.isEmpty {
+                        Text("尚无导入的正文字体。章题和页眉专用字体不会出现在这里。")
+                            .font(.footnote).foregroundStyle(FolioColors.secondaryInk)
+                            .fixedSize(horizontal: false, vertical: true).padding(.bottom, 5)
+                    }
+                    FolioDivider()
+                    Button(action: importFont) { fontAction("导入字体文件", symbol: "plus") }
+                    Button(action: manageFonts) { fontAction("管理已导入字体", symbol: "textformat") }
+                }
+                .padding(.horizontal, 4)
             }
-            options(title: "字体", choices: choices)
-        } label: { menuLabel("字体", selected) }
+        }
+        .padding(.horizontal, 16)
+        .foregroundStyle(FolioColors.ink)
+        .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
         .buttonStyle(.plain)
-        .accessibilityLabel("字体")
-        .accessibilityValue(selected)
+        .accessibilityAction(.escape) { showingTypefaces = false }
+    }
+
+    private func fontChoice(_ title: String, key: String) -> some View {
+        let selected = draft.fontName == key
+        return Button {
+            immediate($draft.fontName).wrappedValue = key
+            showingTypefaces = false
+        } label: {
+            HStack {
+                Text(title).multilineTextAlignment(.leading)
+                Spacer(minLength: 8)
+                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+            .frame(maxWidth: .infinity, minHeight: 46).contentShape(Rectangle())
+        }.accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("fonts.choose.\(key)")
+    }
+
+    private func fontAction(_ title: String, symbol: String) -> some View {
+        HStack { Label(title, systemImage: symbol); Spacer() }
+            .frame(maxWidth: .infinity, minHeight: 46).contentShape(Rectangle())
     }
 
     private func menuLabel(_ name: String, _ value: String) -> some View {

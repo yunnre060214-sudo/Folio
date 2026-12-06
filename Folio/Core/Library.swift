@@ -145,6 +145,20 @@ struct FontFace: Identifiable, Hashable {
     let label: String
     let file: URL
     var id: String { name }
+    // The copied file has a stable, locally generated UUID basename. Deleting and
+    // reinstalling a typeface cannot accidentally resurrect an old display name.
+    var aliasKey: String { file.lastPathComponent + "/" + name }
+}
+
+enum FontAliasError: LocalizedError {
+    case invalid, duplicate, missing
+    var errorDescription: String? {
+        switch self {
+        case .invalid: return "请使用最多 48 个字符的单行名称。"
+        case .duplicate: return "此显示名称已被其他字体使用。"
+        case .missing: return "这款字体已不在本机字体库中。"
+        }
+    }
 }
 
 @MainActor
@@ -165,6 +179,8 @@ final class Library: ObservableObject {
     @Published private(set) var settings = ReadingSettings()
     @Published private(set) var appearance = AppearanceSettings()
     @Published private(set) var fonts: [FontFace] = []
+    @Published private(set) var fontAliases: [String: String] = [:]
+    private var aliasesFile: URL { root.appendingPathComponent("font-display-names.json") }
     @Published private(set) var editorialFaces = EditorialFaces.resolved()
     private func refreshEditorialFaces() {
         let current = EditorialFaces.resolved()
@@ -201,6 +217,8 @@ final class Library: ObservableObject {
         originals = root.appendingPathComponent("Originals", isDirectory: true)
         fontFolder = root.appendingPathComponent("Fonts", isDirectory: true)
         loadInventory()
+        if let saved = try? Data(contentsOf: aliasesFile),
+           let aliases = try? decoder.decode([String: String].self, from: saved) { fontAliases = aliases }
         let preferences = root.appendingPathComponent("reading.json")
         if let data = try? Data(contentsOf: preferences),
            let stored = try? decoder.decode(ReadingSettings.self, from: data) { settings = stored }
@@ -641,6 +659,30 @@ final class Library: ObservableObject {
         }
     }
 
+    func displayName(for face: FontFace) -> String { fontAliases[face.aliasKey] ?? face.label }
+
+    func setDisplayName(_ requested: String, for face: FontFace) throws {
+        guard fonts.contains(face) else { throw FontAliasError.missing }
+        let name = requested.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.count <= 48, name.utf8.count <= 192,
+              !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            throw FontAliasError.invalid
+        }
+        var next = fontAliases
+        if name.isEmpty || name == face.label { next[face.aliasKey] = nil }
+        else {
+            let same: (String) -> Bool = { name.localizedCaseInsensitiveCompare($0) == .orderedSame }
+            guard !same(ReadingSettings.systemFontLabel),
+                  !fonts.contains(where: { $0.name != face.name && same(displayName(for: $0)) }) else {
+                throw FontAliasError.duplicate
+            }
+            next[face.aliasKey] = name
+        }
+        guard next != fontAliases else { return }
+        try encoder.encode(next).write(to: aliasesFile, options: .atomic)
+        fontAliases = next
+    }
+
     func removeFont(_ font: FontFace) throws {
         guard let installed = fonts.first(where: { $0 == font }) else { return }
         let url = installed.file
@@ -653,7 +695,15 @@ final class Library: ObservableObject {
             if unregistered { try? registerFontFile(url) }
             throw error
         }
+        let removed = Set(fonts.filter { $0.file == url }.map(\.aliasKey))
         fonts.removeAll { $0.file == url }
+        let kept = fontAliases.filter { !removed.contains($0.key) }
+        if kept != fontAliases {
+            fontAliases = kept
+            // A stale on-disk UUID key is inert even if alias cleanup fails.
+            do { try encoder.encode(kept).write(to: aliasesFile, options: .atomic) }
+            catch { self.error = "字体已移除；无法清理显示名称记录。" }
+        }
         refreshEditorialFaces()
         reconcileFontSelections()
     }

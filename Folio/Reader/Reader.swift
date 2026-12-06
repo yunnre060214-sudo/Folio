@@ -81,7 +81,6 @@ struct Reader: View {
 
     private struct PreloadRequest: Hashable {
         let chapter: Int
-        let pageToExtend: Int?
         let geometry: PageGeometry
         let documentRevision: Int
     }
@@ -266,7 +265,7 @@ struct Reader: View {
                 ImportedFontsPanel()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { managingFonts = false }
+                            Button("完成") { managingFonts = false }.accessibilityIdentifier("fonts.manage.done")
                         }
                     }
             }
@@ -460,14 +459,9 @@ struct Reader: View {
             } else if positionBeforeJump != nil {
                 returnBar(paper: paper)
             }
-            Group {
-                if pagination.isComplete {
-                    Text("\(index + 1) / \(pagination.pages.count)")
-                        .accessibilityLabel("本章第 \(index + 1) 页，共 \(pagination.pages.count) 页")
-                } else {
-                    Text("第 \(index + 1) 页").accessibilityLabel("本章第 \(index + 1) 页")
-                }
-            }
+            Text("\(index + 1) / \(pagination.pages.count)")
+                .accessibilityLabel("本章第 \(index + 1) 页，共 \(pagination.pages.count) 页")
+                .accessibilityValue("\(index + 1) / \(pagination.pages.count)")
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .accessibilityIdentifier("reader.chapterPage")
@@ -715,31 +709,27 @@ struct Reader: View {
 
         let index: Int
         let offset: Int
-        let goal: Pagination.Goal
+        // Publish the chapter and its exact denominator in one transaction. The
+        // cache measures only this chapter, off the main actor. Never use a
+        // partial layout or typography slider preview as a settled reader page.
         switch request.navigation?.target {
-        case .turn(let chapter, let page, let direction, _):
+        case .turn(let chapter, _, _, _):
             guard document.chapters.indices.contains(chapter) else { return }
             index = chapter
             offset = document.chapters[chapter].start
-            if let page { goal = .page(page) }
-            else { goal = direction < 0 ? .complete : .offset(offset) }
         case .position(let target):
-            offset = target
-            index = document.index(containing: target)
-            goal = .offset(offset)
+            offset = target; index = document.index(containing: target)
         case nil:
-            offset = position
-            index = document.index(containing: position)
-            goal = .offset(offset)
+            offset = position; index = document.index(containing: position)
         }
         paginationCache.cancelWork(keeping: index, geometry: geometry)
         let next: Pagination?
-        if sameLayout, chapterIndex == index, let pagination, pagination.covers(goal) { next = pagination }
-        else { next = await prepareChapter(index, geometry: geometry, priority: .userInitiated, goal: goal) }
+        if sameLayout, chapterIndex == index, let pagination, pagination.isComplete { next = pagination }
+        else { next = await prepareChapter(index, geometry: geometry, priority: .userInitiated, goal: .complete) }
         guard !Task.isCancelled, navigation == request.navigation, request.attempt == layoutAttempt,
               !typographyOpen, activeSettings == geometry.settings, scenePhase == .active,
               documentRevision == request.documentRevision else { return }
-        guard let next else {
+        guard let next, next.isComplete else {
             // Never strand the reader behind a spinner after an independently cancelled
             // worker or a failed layout. Retry must replay the original destination.
             failedLayout = request
@@ -915,7 +905,7 @@ struct Reader: View {
         let other = page.chapter + direction
         guard direction < 0 || layout.isComplete, document.chapters.indices.contains(other),
               let otherLayout = paginationCache.layout(at: other, geometry: layout.geometry),
-              direction > 0 || otherLayout.isComplete else { return nil }
+              otherLayout.isComplete else { return nil }
         return PageLocation(chapter: other, index: direction > 0 ? 0 : otherLayout.pages.count - 1, layout: otherLayout)
     }
 
@@ -1264,27 +1254,16 @@ struct Reader: View {
         guard !editing, navigation == nil, scenePhase == .active, !constrainedPower, !shedSpeculation,
               let pagination, pagination.geometry == geometry,
               displayedRevision == documentRevision else { return nil }
-        let page = !pagination.isComplete && pageIndex + 3 >= pagination.pages.count ? pagination.pages.count + 2 : nil
-        return PreloadRequest(chapter: chapterIndex, pageToExtend: page, geometry: geometry, documentRevision: documentRevision)
+        return PreloadRequest(chapter: chapterIndex, geometry: geometry, documentRevision: documentRevision)
     }
 
     private func preloadAdjacentChapters(_ request: PreloadRequest) async {
-        if let page = request.pageToExtend {
-            if let extended = await prepareChapter(request.chapter, geometry: request.geometry, priority: .utility, goal: .page(page)),
-               !Task.isCancelled, request.documentRevision == documentRevision, request.chapter == chapterIndex,
-               pagination?.geometry == request.geometry {
-                pagination = extended
-                prepareNearbyPages()
-            }
-            return
-        }
         let closer = pageIndex < (pagination?.pages.count ?? 1) / 2 ? -1 : 1
         for index in [request.chapter + closer, request.chapter - closer] where document.chapters.indices.contains(index) {
             guard !Task.isCancelled, request.documentRevision == documentRevision else { return }
-            let chapter = document.chapters[index]
-            if index < request.chapter, document.bodyRange(at: index, in: source).length > 20_000 { continue }
-            let goal: Pagination.Goal = index < request.chapter ? .complete : .offset(chapter.start)
-            if await prepareChapter(index, geometry: request.geometry, priority: .utility, goal: goal) != nil,
+            // Do not measure very long adjacent chapters speculatively.
+            if document.bodyRange(at: index, in: source).length > 20_000 { continue }
+            if await prepareChapter(index, geometry: request.geometry, priority: .utility, goal: .complete) != nil,
                !Task.isCancelled, request.chapter == chapterIndex, pagination?.geometry == request.geometry {
                 prepareNearbyPages()
             }

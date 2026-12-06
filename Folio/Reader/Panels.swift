@@ -145,7 +145,7 @@ private struct DefaultTypographyPage: View {
                 NavigationStack {
                     ImportedFontsPanel()
                         .toolbar { ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { managingFonts = false }
+                            Button("完成") { managingFonts = false }.accessibilityIdentifier("fonts.manage.done")
                         } }
                 }
                 .folioOptionHost()
