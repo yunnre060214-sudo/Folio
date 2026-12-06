@@ -177,28 +177,7 @@ struct DirectoryPanel: View {
     @State private var completedSearch: SearchRequest?
     @State private var maintenance: Maintenance?
     @State private var locateRequest = 0
-    @State private var visibleStart: Int?
     @State private var fieldGeneration = 0
-    @State private var priorViewport: Viewport?
-
-    private struct Viewport { let start: Int; let revision: Int }
-    private struct VisibleDirectoryStart: PreferenceKey {
-        static let defaultValue: Int? = nil
-        static func reduce(value: inout Int?, nextValue: () -> Int?) {
-            if let candidate = nextValue() { value = min(value ?? candidate, candidate) }
-        }
-    }
-
-    private var directoryQuery: Binding<String> {
-        Binding(get: { query }, set: { value in
-            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               priorViewport == nil, let visibleStart {
-                priorViewport = Viewport(start: visibleStart, revision: revision)
-            }
-            query = value
-        })
-    }
 
     private struct SearchRequest: Hashable {
         let term: String
@@ -208,7 +187,6 @@ struct DirectoryPanel: View {
     private struct DirectoryPosition: Hashable {
         let chapter: Int
         let revision: Int
-        let searching: Bool
     }
 
     private enum Maintenance: String, Identifiable {
@@ -219,128 +197,57 @@ struct DirectoryPanel: View {
     var body: some View {
         let search = SearchRequest(term: query.trimmingCharacters(in: .whitespacesAndNewlines), revision: revision)
         let searching = !search.term.isEmpty
-        let rows = DirectoryIndices(chapters: chapters, matches: searching ? (completedSearch == search ? matches : []) : nil)
+        let filtered = DirectoryIndices(chapters: chapters, matches: completedSearch == search ? matches : [])
         NavigationStack {
             VStack(spacing: 0) {
-                CommittedSearchField(prompt: "搜索章节", began: {
-                    if !searching, priorViewport == nil, let visibleStart {
-                        priorViewport = Viewport(start: visibleStart, revision: revision)
-                    }
-                }, changed: { directoryQuery.wrappedValue = $0 })
+                CommittedSearchField(prompt: "搜索章节", changed: { query = $0 })
                     .id(fieldGeneration)
                     .frame(height: 46)
                     .padding(.horizontal, FolioDesign.inset - 8)
-                ScrollViewReader { proxy in
-                    List(rows) { row in
-                        let index = row.index
-                        let start = row.id
-                        let end = index + 1 < chapters.count ? chapters[index + 1].start : sourceLength
-                        let span = ChapterReadCoverage.Span(start: start, end: end)
-                        let read = coverage?.contains(span) == true
-                        let partial = !read && coverage?.overlaps(span) == true
-                        let role = DirectoryRole(chapters[index])
-                        HStack(spacing: 16) {
-                            Button { go(index) } label: {
-                                HStack(spacing: 11) {
-                                    RoundedRectangle(cornerRadius: 1.5)
-                                        .fill(index == current ? FolioColors.toggle : .clear)
-                                        .frame(width: 3, height: 18)
-                                        .accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        if role == .volume || role == .appendix {
-                                            Text(role == .volume ? "分卷" : "附录").font(.caption2.weight(.medium))
-                                                .foregroundStyle(FolioColors.secondaryInk)
-                                        }
-                                        Text(chapters[index].displayTitle)
-                                            .font(role == .volume ? .headline : (role == .continuation ? .callout : .body))
-                                            .fontWeight(index == current ? .semibold : .regular)
-                                            .foregroundStyle(read ? FolioColors.secondaryInk : FolioColors.ink)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        if partial { Text("部分已读").font(.caption2).foregroundStyle(FolioColors.secondaryInk) }
-                                    }
-                                    .padding(.leading, role == .continuation ? 18 : (role == .chapter ? 7 : 0))
+                ZStack {
+                    // The canonical list stays mounted with its own native scroll position.
+                    // Filtering and the keyboard only affect the independent results list.
+                    ScrollViewReader { proxy in
+                        directoryList(DirectoryIndices(chapters: chapters, matches: nil))
+                            .task(id: DirectoryPosition(chapter: current, revision: revision)) {
+                                guard chapters.indices.contains(current) else { return }
+                                await Task.yield()
+                                guard !Task.isCancelled else { return }
+                                var transaction = Transaction()
+                                transaction.disablesAnimations = true
+                                withTransaction(transaction) { proxy.scrollTo(chapters[current].start, anchor: .center) }
+                            }
+                            .onChange(of: locateRequest) { _, _ in
+                                guard !searching, chapters.indices.contains(current) else { return }
+                                withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) {
+                                    proxy.scrollTo(chapters[current].start, anchor: .center)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .frame(minHeight: 46)
-                                .contentShape(Rectangle())
+                                focusedChapter = current
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(chapters[index].displayTitle)
-                            .accessibilityValue(read ? "已阅读" : (partial ? "部分已读" : "无已读记录"))
-                            .accessibilityAddTraits(index == current ? .isSelected : [])
-                            .accessibilityHint(index == current ? "当前阅读章节" : "")
-                            .accessibilityFocused($focusedChapter, equals: index)
-                            .accessibilityIdentifier("directory.chapter.\(index)")
-                            if editing {
-                                Button {
-                                    var actions = [FolioChoice(title: "修改标题", icon: "pencil") { rename(index) }]
-                                    if index > 0 {
-                                        actions.append(FolioChoice(title: "并入上一章", icon: "arrow.turn.up.left") { merge(index) })
-                                    }
-                                    options(title: chapters[index].displayTitle, choices: actions)
-                                } label: { FolioIcon("ellipsis") }
-                                .accessibilityLabel("编辑此章")
-                            }
-                        }
-                        .listRowInsets(EdgeInsets(top: 7, leading: FolioDesign.inset - 10,
-                                                  bottom: 7, trailing: FolioDesign.inset))
-                        .listRowSeparatorTint(FolioColors.rule)
-                        .background {
-                            if !searching {
-                                GeometryReader { proxy in
-                                    let visible = proxy.bounds(of: .scrollView).map {
-                                        $0.minY <= 0.5 && $0.maxY >= proxy.size.height - 0.5
-                                    } ?? false
-                                    Color.clear.preference(key: VisibleDirectoryStart.self, value: visible ? start : nil)
-                                }
-                                .accessibilityHidden(true)
+                    }
+                    .opacity(searching ? 0 : 1)
+                    .accessibilityHidden(searching)
+                    .allowsHitTesting(!searching)
+
+                    if searching {
+                        directoryList(filtered).overlay {
+                            if filtered.isEmpty {
+                                if completedSearch == search {
+                                    PaperPanelStatus(title: "没有匹配的章节", detail: "缩短关键词，或清空搜索以查看全部目录。")
+                                } else { ProgressView().accessibilityLabel("正在查找章节") }
                             }
                         }
                     }
-                    .onPreferenceChange(VisibleDirectoryStart.self) { start in
-                        if !searching, let start { visibleStart = start }
+                }
+                .task(id: search) {
+                    guard searching else { return }
+                    let titles = chapters
+                    let worker = Task.detached(priority: .userInitiated) {
+                        Chapter.matchingIndices(in: titles, query: search.term)
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .background(FolioColors.paper)
-                    .overlay {
-                        if searching && rows.isEmpty {
-                            if completedSearch == search {
-                                PaperPanelStatus(title: "没有匹配的章节", detail: "缩短关键词，或清空搜索以查看全部目录。")
-                            } else { ProgressView().accessibilityLabel("正在查找章节") }
-                        }
-                    }
-                    .task(id: search) {
-                        guard searching else { return }
-                        let titles = chapters
-                        let worker = Task.detached(priority: .userInitiated) {
-                            Chapter.matchingIndices(in: titles, query: search.term)
-                        }
-                        let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-                        guard !Task.isCancelled else { return }
-                        matches = result
-                        completedSearch = search
-                    }
-                    .task(id: DirectoryPosition(chapter: current, revision: revision, searching: searching)) {
-                        guard !searching, chapters.indices.contains(current) else { return }
-                        // Let an edited/initial dataset mount before asking List for a far-off row.
-                        await Task.yield()
-                        guard !Task.isCancelled else { return }
-                        var transaction = Transaction()
-                        transaction.disablesAnimations = true
-                        let restore = priorViewport.flatMap { $0.revision == revision ? $0.start : nil }
-                        priorViewport = nil
-                        withTransaction(transaction) {
-                            proxy.scrollTo(restore ?? chapters[current].start, anchor: restore == nil ? .center : .top)
-                        }
-                    }
-                    .onChange(of: locateRequest) { _, _ in
-                        guard !searching, chapters.indices.contains(current) else { return }
-                        withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) {
-                            proxy.scrollTo(chapters[current].start, anchor: .center)
-                        }
-                        focusedChapter = current
-                    }
+                    let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+                    guard !Task.isCancelled else { return }
+                    matches = result; completedSearch = search
                 }
             }
             .folioPanelTitle("目录")
@@ -348,7 +255,7 @@ struct DirectoryPanel: View {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 if searching {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("清空") { directoryQuery.wrappedValue = ""; fieldGeneration += 1 }
+                        Button("清空") { query = ""; fieldGeneration += 1 }
                             .accessibilityLabel("清空并返回目录")
                     }
                 } else if chapters.indices.contains(current) {
@@ -385,6 +292,70 @@ struct DirectoryPanel: View {
             }
         }
     }
+
+    private func directoryList(_ rows: DirectoryIndices) -> some View {
+        List(rows) { row in directoryRow(row) }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(FolioColors.paper)
+    }
+
+    private func directoryRow(_ row: DirectoryIndices.Row) -> some View {
+        let index = row.index
+        let start = row.id
+        let end = index + 1 < chapters.count ? chapters[index + 1].start : sourceLength
+        let span = ChapterReadCoverage.Span(start: start, end: end)
+        let read = coverage?.contains(span) == true
+        let partial = !read && coverage?.overlaps(span) == true
+        let role = DirectoryRole(chapters[index])
+        return HStack(spacing: 16) {
+            Button { go(index) } label: {
+                HStack(spacing: 11) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(index == current ? FolioColors.toggle : .clear)
+                        .frame(width: 3, height: 18)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if role == .volume || role == .appendix {
+                            Text(role == .volume ? "分卷" : "附录").font(.caption2.weight(.medium))
+                                .foregroundStyle(FolioColors.secondaryInk)
+                        }
+                        Text(chapters[index].displayTitle)
+                            .font(role == .volume ? .headline : (role == .continuation ? .callout : .body))
+                            .fontWeight(index == current ? .semibold : .regular)
+                            .foregroundStyle(read ? FolioColors.secondaryInk : FolioColors.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if partial { Text("部分已读").font(.caption2).foregroundStyle(FolioColors.secondaryInk) }
+                    }
+                    .padding(.leading, role == .continuation ? 18 : (role == .chapter ? 7 : 0))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: 46)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(chapters[index].displayTitle)
+            .accessibilityValue(read ? "已阅读" : (partial ? "部分已读" : "无已读记录"))
+            .accessibilityAddTraits(index == current ? .isSelected : [])
+            .accessibilityHint(index == current ? "当前阅读章节" : "")
+            .accessibilityFocused($focusedChapter, equals: index)
+            .accessibilityIdentifier("directory.chapter.\(index)")
+            if editing {
+                Button {
+                    var actions = [FolioChoice(title: "修改标题", icon: "pencil") { rename(index) }]
+                    if index > 0 {
+                        actions.append(FolioChoice(title: "并入上一章", icon: "arrow.turn.up.left") { merge(index) })
+                    }
+                    options(title: chapters[index].displayTitle, choices: actions)
+                } label: { FolioIcon("ellipsis") }
+                .accessibilityLabel("编辑此章")
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 7, leading: FolioDesign.inset - 10,
+                                  bottom: 7, trailing: FolioDesign.inset))
+        .listRowSeparatorTint(FolioColors.rule)
+    }
+
 }
 
 struct MarksPanel: View {
@@ -569,7 +540,8 @@ struct SearchPanel: View {
                                                 .font(.caption.monospacedDigit()).foregroundStyle(FolioColors.secondaryInk)
                                             excerpt(hit).font(.callout).foregroundStyle(FolioColors.ink).lineLimit(4)
                                         }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                                        .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityIdentifier("search.hit.\(hit.offset)")
@@ -650,10 +622,9 @@ struct SearchPanel: View {
 
 private struct CommittedSearchField: UIViewRepresentable {
     let prompt: String
-    var began: () -> Void = {}
     let changed: (String) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(began: began, changed: changed) }
+    func makeCoordinator() -> Coordinator { Coordinator(changed: changed) }
 
     func makeUIView(context: Context) -> UISearchBar {
         let field = UISearchBar()
@@ -666,17 +637,11 @@ private struct CommittedSearchField: UIViewRepresentable {
 
     func updateUIView(_ field: UISearchBar, context: Context) {
         context.coordinator.changed = changed
-        context.coordinator.began = began
     }
 
     final class Coordinator: NSObject, UISearchBarDelegate {
         var changed: (String) -> Void
-        var began: () -> Void
-
-        init(began: @escaping () -> Void, changed: @escaping (String) -> Void) {
-            self.began = began; self.changed = changed
-        }
-        func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) { began() }
+        init(changed: @escaping (String) -> Void) { self.changed = changed }
 
         func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
             if searchBar.searchTextField.markedTextRange == nil { changed(searchText) }

@@ -24,8 +24,10 @@ final class ReaderContinuityUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 4)); field.tap(); field.typeText("79\n")
         let hit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "search.hit.")).firstMatch
         XCTAssertTrue(hit.waitForExistence(timeout: 8)); hit.tap()
-        XCTAssertTrue(app.staticTexts["目录章节 79"].waitForExistence(timeout: 8))
-        XCTAssertTrue(undo.exists); undo.tap()
+        XCTAssertTrue(undo.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(field.exists, "The search sheet must have closed after tapping the full width of the hit.")
+        XCTAssertTrue(app.staticTexts["目录章节 79"].exists)
+        undo.tap()
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", origin), object: progress)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 7), .completed)
         XCTAssertFalse(undo.exists)
