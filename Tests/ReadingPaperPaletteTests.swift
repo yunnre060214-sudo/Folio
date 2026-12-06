@@ -28,6 +28,17 @@ final class ReadingPaperPaletteTests: XCTestCase {
         }
     }
 
+    func testRunningFurnitureHasIndependentAccessibleContrastOnEveryPaper() {
+        for paper in ReadingSettings.Paper.allCases {
+            let base = luminance(paper.background)
+            for high in [false, true] {
+                let ink = luminance(paper.secondaryInk(increasedContrast: high))
+                XCTAssertGreaterThanOrEqual((max(base, ink) + 0.05) / (min(base, ink) + 0.05), 4.5, paper.rawValue)
+            }
+            XCTAssertEqual(paper.secondaryInk(increasedContrast: true), paper.ink)
+        }
+    }
+
     @MainActor
     func testTintedPaperRemainsIndependentAcrossLibraryRestart() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

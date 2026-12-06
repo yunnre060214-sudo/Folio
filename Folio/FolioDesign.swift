@@ -7,9 +7,14 @@ enum FolioColors {
     static let paper = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark ? .black : .white
     })
-    static let toggle = Color(red: 0.00, green: 0.39, blue: 0.91)
-    static let secondaryInk = Color(uiColor: UIColor { traits in
+    static let toggle = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.44, green: 0.68, blue: 1.00, alpha: 1)
+            : UIColor(red: 0.00, green: 0.32, blue: 0.76, alpha: 1)
+    })
+    static let secondaryInk = Color(uiColor: UIColor { traits in
+        if traits.accessibilityContrast == .high { return traits.userInterfaceStyle == .dark ? .white : .black }
+        return traits.userInterfaceStyle == .dark
             ? UIColor(red: 0.71, green: 0.76, blue: 0.83, alpha: 1)
             : UIColor(red: 0.31, green: 0.36, blue: 0.43, alpha: 1)
     })

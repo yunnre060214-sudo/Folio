@@ -101,6 +101,8 @@ struct Reader: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @ScaledMetric(relativeTo: .caption) private var footerType: CGFloat = 12
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("folio.pageTurnStyle") private var turnStyle = PageTurnStyle.defaultStyle
@@ -324,7 +326,8 @@ struct Reader: View {
                                       offset: CGFloat(item.number) * geometry.width,
                                       revision: .init(layout: layout.id, pageIndex: index, showsCaption: showsCaption,
                                                       paper: paper, marks: marks, searchMatch: match,
-                                                      selectingAcrossPages: selectingAcrossPages, selectedRange: selectedRange),
+                                                      selectingAcrossPages: selectingAcrossPages, selectedRange: selectedRange,
+                                                      increasedContrast: contrast == .increased),
                                       interactive: interactive, accessible: accessible,
                                       content: page(layout, index: index, paper: paper, marks: marks, showsCaption: showsCaption,
                                                     searchMatch: match, selectingAcrossPages: selectingAcrossPages,
@@ -368,19 +371,20 @@ struct Reader: View {
         let isActive = { self.pagination?.id == pagination.id && self.pageIndex == index && !self.typographyOpen }
         return ZStack(alignment: .topLeading) {
             if index == 0 && chapter.opensPage {
-                chapterHeader(chapter, geometry: geometry)
+                chapterHeader(chapter, geometry: geometry, opening: pagination.opening)
                     .frame(width: geometry.bodyWidth, alignment: .leading)
-                    .offset(x: geometry.leftMargin, y: geometry.headerTop)
+                    .offset(x: geometry.leftMargin, y: pagination.opening.headerY)
                     .accessibilityAddTraits(.isHeader)
             } else if showsCaption {
                 Text(chapter.displayTitle)
                     .font(Font(geometry.runningTitleFont))
                     .lineLimit(1)
                     .frame(width: geometry.bodyWidth, alignment: .leading)
-                    .offset(x: geometry.leftMargin, y: 16)
+                    .foregroundStyle(Color(uiColor: paper.secondaryInk(increasedContrast: contrast == .increased)))
+                    .offset(x: geometry.leftMargin, y: geometry.runningHeaderTop)
             }
             PageText(pagination: pagination, index: index, marks: marks,
-                     size: bodySize, paper: paper, searchMatch: searchMatch,
+                     size: bodySize, paper: paper, increasedContrast: contrast == .increased, searchMatch: searchMatch,
                      canSplit: book.format != .epub,
                      selectingAcrossPages: selectingAcrossPages, selectedRange: selectedRange,
                      onMark: { kind, range in
@@ -454,27 +458,30 @@ struct Reader: View {
             .accessibilityIdentifier("reader.chapterPage")
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .font(.system(size: 12).monospacedDigit())
-        .foregroundStyle(Color(uiColor: paper.ink))
+        .font(.system(size: min(18, footerType)).monospacedDigit())
+        .foregroundStyle(Color(uiColor: paper.secondaryInk(increasedContrast: contrast == .increased)))
         // Footer anchors never change when a bookmark or return action appears.
-        .padding(.horizontal, 16)
+        .padding(.leading, pagination.geometry.leftMargin)
+        .padding(.trailing, pagination.geometry.rightMargin)
         .frame(height: 44)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
-    private func chapterHeader(_ chapter: Chapter, geometry: PageGeometry) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
+    private func chapterHeader(_ chapter: Chapter, geometry: PageGeometry, opening: PageGeometry.Opening) -> some View {
+        VStack(alignment: .leading, spacing: opening.gap) {
             if !chapter.number.isEmpty {
                 Text(chapter.number).font(Font(geometry.numberFont)).lineLimit(1)
             }
-            if !chapter.title.isEmpty {
-                Text(chapter.title)
+            if !chapter.openingTitle.isEmpty {
+                Text(chapter.openingTitle)
                     .font(Font(geometry.titleFont))
                     .lineSpacing(ReaderChapterTypography.titleLineSpacing)
-                    .lineLimit(4)
+                    .lineLimit(opening.titleLines)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(chapter.displayTitle)
     }
 
     private var topBar: some View {
@@ -617,7 +624,7 @@ struct Reader: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Color(uiColor: paper.ink))
-        .background(Color(uiColor: paper.ink).opacity(0.08), in: Capsule())
+        .background(Color(uiColor: paper.selection), in: Capsule())
     }
 
     @ViewBuilder

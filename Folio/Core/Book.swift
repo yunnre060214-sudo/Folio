@@ -19,10 +19,19 @@ struct Chapter: Codable, Identifiable, Hashable {
     var number: String
     var title: String
     var opensPage: Bool
+    // Optional canonical UTF-16 ranges, populated only from actual EPUB figcaption elements.
+    // Existing book JSON remains valid and is never reimported just to get styling.
+    var captionRanges: [NSRange]? = nil
+
+    var openingTitle: String {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key: (String) -> String = { $0.filter { !$0.isWhitespace } }
+        return !number.isEmpty && key(number) == key(clean) ? "" : clean
+    }
 
     var id: Int { start }
     var displayTitle: String {
-        [number, title].filter { !$0.isEmpty }.joined(separator: "  ")
+        [number, openingTitle].filter { !$0.isEmpty }.joined(separator: "  ")
     }
 
     static func matchingIndices(in chapters: [Chapter], query: String) -> [Int] {

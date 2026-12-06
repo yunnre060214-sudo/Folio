@@ -14,6 +14,8 @@ struct ReaderTypographyPanel: View {
     let manageFonts: () -> Void
     var done: (() -> Void)?
     let commit: () -> Void
+    @EnvironmentObject private var library: Library
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var section = Section.text
     @Environment(\.folioOptions) private var options
 
@@ -52,8 +54,12 @@ struct ReaderTypographyPanel: View {
                             .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                             .accessibilityIdentifier("typography.systemBold")
                         }
+                        choice("阅读纸色", AppearanceSettings.Reading.allCases,
+                               Binding(get: { library.appearance.reading }, set: library.setReadingAppearance), label: \.title)
+                        metric("行距", $draft.lineSpacing, in: 0...22)
                         metric("字距", $draft.letterSpacing, in: ReadingSettings.trackingRange,
                                step: ReadingSettings.trackingStep)
+                        fontRoles
                     case .paragraph:
                         metric("行距", $draft.lineSpacing, in: 0...22)
                         metric("段距", $draft.paragraphSpacing, in: ReadingSettings.paragraphSpacingRange,
@@ -89,6 +95,7 @@ struct ReaderTypographyPanel: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 4)
+        .accessibilityAction(.escape) { done?() }
         .foregroundStyle(FolioColors.ink)
         .tint(FolioColors.toggle)
         .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
@@ -131,11 +138,15 @@ struct ReaderTypographyPanel: View {
     }
 
     private var sizeControl: some View {
-        HStack(spacing: 6) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                                                   : AnyLayout(HStackLayout(spacing: 6))
+        return layout {
             Text("字号 \(formatted(draft.size))").monospacedDigit().fixedSize()
-            sizeStep(-1)
-            slider("字号", $draft.size, in: ReadingSettings.sizeRange, step: ReadingSettings.sizeStep)
-            sizeStep(1)
+            HStack(spacing: 6) {
+                sizeStep(-1)
+                slider("字号", $draft.size, in: ReadingSettings.sizeRange, step: ReadingSettings.sizeStep)
+                sizeStep(1)
+            }
         }
         .frame(minHeight: 44)
     }
@@ -203,14 +214,33 @@ struct ReaderTypographyPanel: View {
         .accessibilityValue(label(value.wrappedValue))
     }
 
+    private var fontRoles: some View {
+        DisclosureGroup("字体分工与替代") {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(EditorialFaces.Role.allCases, id: \.rawValue) { role in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(role.usage).font(.footnote.weight(.semibold))
+                        Text(library.editorialFaces.status(role)).font(.footnote)
+                    }.accessibilityElement(children: .combine)
+                }
+                Text("正文使用上方所选字体；所选字体没有的字由系统逐字补齐。标题字库仅可在本机导入，不随安装包提供。")
+                    .font(.footnote)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(FolioColors.secondaryInk)
+            .padding(.vertical, 8)
+        }.padding(.vertical, 8)
+    }
+
     private var fontMenu: some View {
-        let selected = fonts.first { $0.name == draft.fontName }?.label ?? ReadingSettings.systemFontLabel
+        let bodyFonts = fonts.filter { EditorialFaces.Role(rawValue: $0.name) == nil }
+        let selected = bodyFonts.first { $0.name == draft.fontName }?.label ?? ReadingSettings.systemFontLabel
         return Button {
             let system = FolioChoice(title: ReadingSettings.systemFontLabel,
                                      isSelected: draft.fontName == ReadingSettings.systemFontName) {
                 immediate($draft.fontName).wrappedValue = ReadingSettings.systemFontName
             }
-            var choices: [FolioChoice] = [system] + fonts.map { face in
+            var choices: [FolioChoice] = [system] + bodyFonts.map { face in
                 FolioChoice(title: face.label, isSelected: draft.fontName == face.name) {
                     immediate($draft.fontName).wrappedValue = face.name
                 }
