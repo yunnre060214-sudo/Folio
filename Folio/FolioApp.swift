@@ -78,6 +78,8 @@ struct Shelf: View {
     @State private var pendingShelfRestore: ShelfReturnLocation?
     @State private var lastReadBookID: String?
     @State private var pendingLocateBookID: String?
+    @State private var beforeShelfSearch: String?
+    @State private var editedTitle: String?
     @AccessibilityFocusState private var focusedBookID: String?
     @AppStorage("folio.activeBook") private var activeBook = ""
     @AppStorage("folio.shelf.layout") private var layout = ShelfLayout.list
@@ -131,7 +133,7 @@ struct Shelf: View {
                 FolioDivider()
                     .padding(.horizontal, FolioDesign.inset)
                 if books.isEmpty {
-                    shelfPlaceholder("没有匹配的书籍", icon: "magnifyingglass", action: "清空搜索") {
+                    shelfPlaceholder("没有匹配的书籍", icon: "magnifyingglass", action: "清空搜索", detail: "可用书名或作者搜索；清空后返回完整书架。") {
                         query = ""
                         searchFocused = false
                     }
@@ -143,7 +145,16 @@ struct Shelf: View {
         .foregroundStyle(FolioColors.ink)
         .background(FolioColors.paper.ignoresSafeArea())
         .overlay(alignment: .bottom) {
-            if openingBook {
+            if let editedTitle, !openingBook {
+                Text("已保存《\(editedTitle)》")
+                    .font(.footnote).lineLimit(2).padding(10)
+                    .background(FolioColors.paper, in: RoundedRectangle(cornerRadius: 6))
+                    .allowsHitTesting(false)
+                    .task(id: editedTitle) {
+                        try? await Task.sleep(for: .seconds(2))
+                        if !Task.isCancelled { self.editedTitle = nil }
+                    }
+            } else if openingBook {
                 HStack(spacing: 12) {
                     ProgressView()
                     Text("正在打开").font(.footnote)
@@ -164,10 +175,12 @@ struct Shelf: View {
         }
         .sheet(item: $editingBook, onDismiss: presentPendingImports) { book in
             BookMetadataEditor(book: book) { title, author in
-                library.change(book.id) {
+                let saved = library.change(book.id) {
                     $0.title = title
                     $0.author = author
                 }
+                if saved { editedTitle = title }
+                return saved
             }
         }
         .sheet(item: $importRequest, onDismiss: finishImport) { request in
@@ -261,7 +274,11 @@ struct Shelf: View {
                 if showSearch {
                     searchFocused = false
                     query = ""
-                }
+                    if let id = beforeShelfSearch {
+                        pendingShelfRestore = ShelfReturnLocation(anchorID: id, openedBookID: id)
+                    }
+                    beforeShelfSearch = nil
+                } else { beforeShelfSearch = visibleShelfAnchor ?? shelfPosition }
                 focusNewSearch = !showSearch
                 withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) { showSearch.toggle() }
             } label: {

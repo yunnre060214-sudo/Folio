@@ -39,6 +39,7 @@ final class ReadingDurabilityTests: XCTestCase {
         XCTAssertEqual(active.position, 80)
         XCTAssertEqual(active.returnPosition, 30)
         XCTAssertEqual(active.opened, opened)
+        XCTAssertEqual(active.readerOpened, true)
         XCTAssertEqual(active.marks, legacy.marks)
         XCTAssertEqual(active.pinned, legacy.pinned)
         XCTAssertTrue(reopened.setReadingExcursion(id, position: 30, returnPosition: nil))
