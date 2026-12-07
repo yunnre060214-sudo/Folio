@@ -79,6 +79,8 @@ let price = "$x$"
     assert page.locator("math").count()==3 and "$10" in page.locator("article").inner_text()
     load(r"这是一个未结束的块。"+"\n$$\n"+r"\frac{1}{2}")
     assert page.locator("math").count()==0 and "$$" in page.locator("article").inner_text()
+    load("~~~math\n"+r"\sqrt{x}"+"\n~~~")
+    assert page.locator("math msqrt").count()==1
     png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO5YjRsAAAAASUVORK5CYII="
     load("![内嵌图片](data:image/png;base64,"+png+")")
     assert page.locator("img").count()==1 and page.locator("img").get_attribute("alt")=="内嵌图片"

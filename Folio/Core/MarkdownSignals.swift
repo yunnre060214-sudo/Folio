@@ -57,7 +57,10 @@ enum MarkdownSignals {
             let was=state.marker, line=source.substring(with:NSRange(location:i,length:min(contents-i,1024))) as NSString
             _=state.consume(line)
             if was==0, state.marker != 0 { start=i }
-            if was != 0, state.marker==0 { result.append(NSRange(location:start,length:end-start)) }
+            if was != 0, state.marker==0 {
+                guard result.count < 262_144 else { break } // Cap structural metadata on adversarially repetitive inputs.
+                result.append(NSRange(location:start,length:end-start))
+            }
             i=end
         }
         return result
@@ -86,13 +89,26 @@ enum MarkdownSignals {
         let starts = Set(doc.chapters.dropFirst().filter { !$0.opensPage }.map(\.start))
         guard !starts.isEmpty else { return [:] }
         var result: [Int:String] = [:], state = BlockState(), i = 0
+        var prior = "", tablePrefix: String?
+        let delimiter = try! NSRegularExpression(pattern: #"^ *\|? *:?-{3,}:? *(?:\| *:?-{3,}:? *)+\|? *$"#)
         while i < source.length {
             if Task.isCancelled { break }
             var end=0, contents=0
             source.getLineStart(nil,end:&end,contentsEnd:&contents,for:NSRange(location:i,length:0))
-            if starts.contains(i), state.marker != 0 { result[i] = state.prefix }
             let sample = source.substring(with:NSRange(location:i,length:min(contents-i,1024))) as NSString
-            _ = state.consume(sample)
+            let line = sample as String
+            if starts.contains(i) {
+                if state.marker != 0 { result[i] = state.prefix }
+                else if let tablePrefix, line.contains("|") { result[i] = tablePrefix }
+            }
+            if state.consume(sample) { tablePrefix=nil; prior="" }
+            else {
+                if tablePrefix == nil, prior.contains("|"), line.contains("-"),
+                   delimiter.firstMatch(in:line,range:NSRange(location:0,length:sample.length)) != nil {
+                    tablePrefix = prior + "\n" + line + "\n"
+                } else if !line.contains("|") { tablePrefix=nil }
+                prior=line
+            }
             i=end
         }
         return result

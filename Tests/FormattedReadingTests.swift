@@ -32,8 +32,18 @@ final class FormattedReadingTests: XCTestCase {
         XCTAssertNil(d.markupSource);XCTAssertEqual(ReadingContent(d).document.text,"摘录👩🏽‍🚀")
         let raw="~~~swift\n"+String(repeating:"let z = \"标题与数学\"\n",count:3500)+"~~~\n恢复正文。"
         let code=try TextImport.read(raw,markdown:true), content=ReadingContent(code)
-        XCTAssertGreaterThan(code.chapters.count,1)
-        XCTAssertEqual(content.markupCarry[code.chapters[1].start],"~~~\n")
+        XCTAssertTrue(code.chapters.allSatisfy { $0.start == 0 || $0.start >= (raw as NSString).range(of:"恢复正文").location })
+        // Old books may already have an artificial boundary inside a fence or table.
+        let cut = (raw as NSString).range(of:"let z",options:[],range:NSRange(location:30,length:300)).location
+        var old = code
+        old.chapters = [code.chapters[0],Chapter(start:cut,bodyStart:cut,number:"",title:"续",opensPage:false)]
+        XCTAssertEqual(ReadingContent(old).markupCarry[cut],"~~~\n")
+        XCTAssertTrue(content.markupDetected)
+        let table="| 列一 | 列二 |\n|---|---|\n| 最初 | 行 |\n| 后面 | 行 |"
+        let tableCut=(table as NSString).range(of:"| 后面").location
+        let td=BookDocument(text:table,chapters:[Chapter(start:0,bodyStart:0,number:"",title:"正文",opensPage:false),
+            Chapter(start:tableCut,bodyStart:tableCut,number:"",title:"续",opensPage:false)],markupSource:true)
+        XCTAssertEqual(ReadingContent(td).markupCarry[tableCut],"| 列一 | 列二 |\n|---|---|\n")
         let slice=(raw as NSString).range(of:"恢复正文")
         XCTAssertEqual((code.text as NSString).substring(with:slice),"恢复正文")
         XCTAssertEqual((try JSONDecoder().decode(BookDocument.self,from:JSONEncoder().encode(code))).text,raw)

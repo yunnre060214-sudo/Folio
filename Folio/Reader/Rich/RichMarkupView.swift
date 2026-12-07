@@ -78,7 +78,7 @@ struct RichMarkupView: UIViewRepresentable {
         }
         private func js(_ view: WKWebView, _ script: String, _ args: [String:Any]) {
             let expected = token
-            view.callAsyncJavaScript(script, arguments: args, in: nil, in: .page) { [weak self] result in
+            view.callAsyncJavaScript(script + "\nreturn true;", arguments: args, in: nil, in: .page) { [weak self] result in
                 if case .failure = result, let self, self.token == expected, self.ready { self.owner.onEvent(.failed) }
             }
         }

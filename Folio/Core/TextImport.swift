@@ -44,6 +44,7 @@ enum TextImport {
         guard source.length > 0 else { throw ImportError.empty }
         let matcher = rule == .custom ? try CustomChapterRule(pattern) : nil
         var candidates: [Chapter] = []
+        let paired = MarkdownSignals.closedBlocks(source)
         var report = ChapterReport()
         if rule != .none {
             let infer = !markdown && rule == .automatic
@@ -51,7 +52,7 @@ enum TextImport {
             var cursor = 0, row = 0
             var contentsRow: Int?
             var protectedBlock = MarkdownSignals.BlockState()
-            let protectedTXT = !markdown && rule == .automatic ? MarkdownSignals.closedBlocks(source) : []
+            let protectedTXT = !markdown && rule == .automatic ? paired : []
             var protectedIndex = 0
             while cursor < source.length {
                 try Task.checkCancellation()
@@ -122,7 +123,7 @@ enum TextImport {
         if headings.isEmpty {
             headings = [Chapter(start: 0, bodyStart: 0, number: "", title: "正文", opensPage: false)]
         }
-        return ChapterScan(chapters: addContinuations(headings, in: source), report: report)
+        return ChapterScan(chapters: addContinuations(headings, in: source, structural: paired), report: report)
     }
 
     static func isVolume(_ number: String) -> Bool {
@@ -166,7 +167,8 @@ enum TextImport {
         return count
     }
 
-    static func addContinuations(_ chapters: [Chapter], in source: NSString) -> [Chapter] {
+    static func addContinuations(_ chapters: [Chapter], in source: NSString, structural: [NSRange] = []) -> [Chapter] {
+        var region = 0
         var result: [Chapter] = []
         for (index, chapter) in chapters.enumerated() {
             result.append(chapter)
@@ -181,7 +183,16 @@ enum TextImport {
                     let cluster = source.rangeOfComposedCharacterSequence(at: boundary)
                     boundary = cluster.location > start ? cluster.location : NSMaxRange(cluster)
                 }
-                guard boundary < end else { break }
+                while region < structural.count, NSMaxRange(structural[region]) <= boundary { region += 1 }
+                // Do not bisect a closed formula or code block merely to create an artificial
+                // chapter. Very large verbatim blocks still use capped continuation slices.
+                if region < structural.count {
+                    let block = structural[region]
+                    if block.length <= 250_000, block.location < boundary, NSMaxRange(block) > boundary {
+                        boundary = block.location > start ? block.location : min(end,NSMaxRange(block))
+                    }
+                }
+                guard boundary > start, boundary < end else { break }
                 result.append(Chapter(start: boundary, bodyStart: boundary, number: "",
                                       title: chapter.displayTitle + "（续）", opensPage: false))
                 start = boundary

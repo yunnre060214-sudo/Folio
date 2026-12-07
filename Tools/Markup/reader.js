@@ -87,7 +87,11 @@ function make(n,depth=0){
   case 'root':e=el('div');children();return e;
   case 'text':return mappedText(n,priceMask?n.value.replaceAll(priceMask,'$'):n.value);
   case 'inlineCode':return leaf(n,'code',priceMask?n.value.replaceAll(priceMask,'$'):n.value);
-  case 'code':e=el('pre');e.append(leaf(n,'code',priceMask?n.value.replaceAll(priceMask,'$'):n.value));return e;
+  case 'code':
+    if(n.lang==='math' && n.value.trim() && n.value.length<=4096){
+      e=el('div','math block');try{katex.render(n.value,e,{output:'mathml',displayMode:true,throwOnError:true,trust:false,maxSize:15,maxExpand:300,macros:{}});e.setAttribute('aria-label',n.value);return spanFor(n,e,null,true)}catch{}
+    }
+    e=el('pre');e.append(leaf(n,'code',priceMask?n.value.replaceAll(priceMask,'$'):n.value));return e;
   case 'html':return leaf(n,'code',n.value,'literal');
   case 'break':return spanFor(n,el('br'),null,true);
   case 'thematicBreak':return spanFor(n,el('hr'),null,true);

@@ -135,6 +135,7 @@ struct Reader: View {
     @State private var richLink: URL?
     @State private var pendingRichAnchor: Int?
     @Environment(\.openURL) private var openExternal
+    @Environment(\.folioOptions) private var richOptions
     @State private var panel: Panel?
     @State private var focusedBookmarks: Set<UUID>?
     @State private var markDraft: MarkDraft?
@@ -1588,11 +1589,16 @@ struct Reader: View {
                 Button { dismiss() } label: { Image(systemName:"chevron.left").frame(width:44,height:44) }
                     .accessibilityLabel("返回书架")
                 Text(ch.opensPage ? ch.displayTitle : book.title).font(.subheadline).lineLimit(1).frame(maxWidth:.infinity)
-                Menu {
-                    Button("显示原文",systemImage:"doc.plaintext") { setFormatted(false) }
-                    Button("阅读排版",systemImage:"textformat.size") { richType = true }
-                    Button("阅读偏好",systemImage:"gearshape") { open(.settings) }
-                    if positionBeforeJump != nil { Button("返回跳转前位置") { returnToPreviousPosition() } }
+                Button {
+                    controls = true
+                    var choices = [
+                        FolioChoice(title:"显示原文",icon:"doc.plaintext") { setFormatted(false) },
+                        FolioChoice(title:"阅读排版",icon:"textformat.size") { richType=true },
+                        FolioChoice(title:"阅读进度",icon:"chart.bar") { open(.progress) },
+                        FolioChoice(title:"阅读偏好",icon:"gearshape") { open(.settings) }
+                    ]
+                    if positionBeforeJump != nil { choices.append(FolioChoice(title:"返回跳转前位置",icon:"arrow.uturn.backward") { returnToPreviousPosition() }) }
+                    richOptions(title:"排版阅读",choices:choices)
                 } label: { Image(systemName:"ellipsis.circle").frame(width:44,height:44) }
                     .accessibilityLabel("排版阅读菜单").accessibilityIdentifier("rich.menu")
             }.padding(.horizontal,8)
