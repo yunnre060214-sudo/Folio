@@ -124,6 +124,18 @@ struct Reader: View {
     @State private var selectionEpoch = 0
     @State private var crossPageSelection: CrossPageSelection?
     @State private var bookmarkPull: CGFloat = 0
+    @State private var formatted = false
+    @State private var richPage = 0
+    @State private var richTotal = 0
+    @State private var richSpan: NSRange?
+    @State private var richSelection: NSRange?
+    @State private var richCommand: RichMarkupView.Command?
+    @State private var richFailed = false
+    @State private var richType = false
+    @State private var richLink: URL?
+    @State private var pendingRichAnchor: Int?
+    @Environment(\.openURL) private var openExternal
+    @Environment(\.folioOptions) private var richOptions
     @State private var panel: Panel?
     @State private var focusedBookmarks: Set<UUID>?
     @State private var markDraft: MarkDraft?
@@ -160,66 +172,20 @@ struct Reader: View {
         _position = State(initialValue: progress.aligned(book.position))
         _positionBeforeJump = State(initialValue: book.returnPosition.map(progress.aligned))
         _panel = State(initialValue: preview ? .directory : nil)
+        let rich = book.format != .epub && (book.formattedReading ?? (book.format == .md || content.markupDetected))
+        _formatted = State(initialValue: rich)
+        _chapterIndex = State(initialValue: content.document.index(containing: book.position))
+        _pendingRichAnchor = State(initialValue: rich ? progress.aligned(book.position) : nil)
         self.content = content
         self.paginationCache = cache
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let settings = activeSettings
-            let paper = library.appearance.reading.paper(for: colorScheme)
-            let editingTypography = typographyOpen
-            let panelHeight = ReaderTypographySheetSizing.contentHeight(
-                availableHeight: proxy.size.height, topInset: proxy.safeAreaInsets.top,
-                bottomInset: proxy.safeAreaInsets.bottom, accessibility: typeSize.isAccessibilitySize
-            )
-            let geometry = PageGeometry(width: proxy.size.width, height: proxy.size.height,
-                                        topInset: proxy.safeAreaInsets.top, bottomInset: proxy.safeAreaInsets.bottom,
-                                        settings: settings, footerSpace: 55, editorialFaces: library.editorialFaces)
-            let layout = LayoutRequest(geometry: geometry, editing: editingTypography, navigation: navigation,
-                                       attempt: layoutAttempt, documentRevision: documentRevision, active: scenePhase == .active)
-            let preload = preloadRequest(geometry: geometry, editing: editingTypography)
-            let chapterExposure = settledChapterExposure(geometry: geometry)
-
-            readingViewport(geometry: geometry, paper: paper, editing: editingTypography)
-                .frame(height: geometry.height)
-                .background(Color(uiColor: paper.background))
-                .clipped()
-                .overlay(alignment: .top) {
-                    if (controls || pagination == nil) && !editingTypography { topBar.transition(.opacity) }
-                }
-                .overlay(alignment: .topTrailing) { bookmarkPullIndicator }
-                .overlay {
-                    if pagination == nil && failedLayout == nil { ProgressView().accessibilityLabel("正在排版") }
-                }
-                .overlay(alignment: .bottom) {
-                    if let failedLayout, !editingTypography {
-                        layoutRetryBar(failedLayout)
-                    } else if crossPageSelection != nil {
-                        crossPageBar
-                    } else if let snapshot = selectionSnapshot, !editingTypography, panel == nil, markDraft == nil {
-                        selectionActions(snapshot)
-                    } else if editingTypography {
-                        typographyPanel
-                            .frame(height: panelHeight)
-                            .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
-                    } else if controls {
-                        bottomBar
-                    }
-                }
-                .background(Color(uiColor: paper.background).ignoresSafeArea())
-                .task(id: layout) { await updateLayout(layout) }
-                .task(id: chapterExposure) {
-                    guard let chapterExposure else { return }
-                    do { try await Task.sleep(for: .milliseconds(1_200)) }
-                    catch { return }
-                    guard !Task.isCancelled, settledChapterExposure(geometry: geometry) == chapterExposure else { return }
-                    library.recordChapterExposure(chapterExposure, for: book.id)
-                }
-                .task(id: preload, priority: .utility) {
-                    if let preload { await preloadAdjacentChapters(preload) }
-                }
-        }
+        Group { if formatted { richViewport } else { nativeViewport } }
+        .sheet(isPresented: $richType) { richTypography }
+        .alert("打开外部链接？", isPresented: Binding(get: { richLink != nil }, set: { if !$0 { richLink = nil } }), presenting: richLink) { url in
+            Button("在浏览器中打开") { openExternal(url) }; Button("取消", role: .cancel) {}
+        } message: { url in Text(url.absoluteString) }
         .onAppear {
             if !didIndexMarks {
                 markIndex = MarkIndex(marks: book.marks, document: document, source: source)
@@ -313,6 +279,65 @@ struct Reader: View {
             if case .merge? = chapterEdit { Text("合并会将本章正文接到上一章末尾。") }
         }
         .folioErrors(library)
+    }
+
+    private var nativeViewport: some View {
+        GeometryReader { proxy in
+            let settings = activeSettings
+            let paper = library.appearance.reading.paper(for: colorScheme)
+            let editingTypography = typographyOpen
+            let panelHeight = ReaderTypographySheetSizing.contentHeight(
+                availableHeight: proxy.size.height, topInset: proxy.safeAreaInsets.top,
+                bottomInset: proxy.safeAreaInsets.bottom, accessibility: typeSize.isAccessibilitySize
+            )
+            let geometry = PageGeometry(width: proxy.size.width, height: proxy.size.height,
+                                        topInset: proxy.safeAreaInsets.top, bottomInset: proxy.safeAreaInsets.bottom,
+                                        settings: settings, footerSpace: 55, editorialFaces: library.editorialFaces)
+            let layout = LayoutRequest(geometry: geometry, editing: editingTypography, navigation: navigation,
+                                       attempt: layoutAttempt, documentRevision: documentRevision, active: scenePhase == .active)
+            let preload = preloadRequest(geometry: geometry, editing: editingTypography)
+            let chapterExposure = settledChapterExposure(geometry: geometry)
+
+            readingViewport(geometry: geometry, paper: paper, editing: editingTypography)
+                .frame(height: geometry.height)
+                .background(Color(uiColor: paper.background))
+                .clipped()
+                .overlay(alignment: .top) {
+                    if (controls || pagination == nil) && !editingTypography { topBar.transition(.opacity) }
+                }
+                .overlay(alignment: .topTrailing) { bookmarkPullIndicator }
+                .overlay {
+                    if pagination == nil && failedLayout == nil { ProgressView().accessibilityLabel("正在排版") }
+                }
+                .overlay(alignment: .bottom) {
+                    if let failedLayout, !editingTypography {
+                        layoutRetryBar(failedLayout)
+                    } else if crossPageSelection != nil {
+                        crossPageBar
+                    } else if let snapshot = selectionSnapshot, !editingTypography, panel == nil, markDraft == nil {
+                        selectionActions(snapshot)
+                    } else if editingTypography {
+                        typographyPanel
+                            .frame(height: panelHeight)
+                            .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
+                    } else if controls {
+                        bottomBar
+                    }
+                }
+                .background(Color(uiColor: paper.background).ignoresSafeArea())
+                .task(id: layout) { await updateLayout(layout) }
+                .task(id: chapterExposure) {
+                    guard let chapterExposure else { return }
+                    do { try await Task.sleep(for: .milliseconds(1_200)) }
+                    catch { return }
+                    guard !Task.isCancelled, settledChapterExposure(geometry: geometry) == chapterExposure else { return }
+                    library.recordChapterExposure(chapterExposure, for: book.id)
+                }
+                .task(id: preload, priority: .utility) {
+                    if let preload { await preloadAdjacentChapters(preload) }
+                }
+        }
+
     }
 
     private func readingViewport(geometry: PageGeometry, paper: ReadingSettings.Paper, editing: Bool) -> some View {
@@ -534,6 +559,10 @@ struct Reader: View {
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
+            if book.format != .epub {
+                Button { setFormatted(true) } label: { FolioIcon("textformat") }
+                    .accessibilityLabel("显示 Markdown 排版").accessibilityIdentifier("rich.enable")
+            }
             Button { open(.settings) } label: { FolioIcon("gearshape") }
                 .accessibilityLabel("阅读偏好")
             Button(action: toggleBookmark) {
@@ -989,6 +1018,9 @@ struct Reader: View {
     private var bookmarkOnPage: ReadingMark? { bookmarksOnPage.first }
 
     private var bookmarksOnPage: [ReadingMark] {
+        if formatted, let span = richSpan {
+            return book.marks.filter { $0.kind == .bookmark && markIndex.validIDs.contains($0.id) && NSLocationInRange($0.offset, span) }
+        }
         guard let pagination, pagination.pages.indices.contains(pageIndex) else { return [] }
         let start = pagination.absoluteStart(of: pageIndex)
         let end: Int
@@ -1331,6 +1363,21 @@ struct Reader: View {
         crossPageSelection = nil
         if selectionSnapshot != nil { clearCapturedSelection() }
         cancelTransientPaging()
+        if formatted {
+            let to = min(max(0,offset),max(0,source.length-1))
+            let origin: Int?
+            switch history {
+            case .keep: origin = positionBeforeJump
+            case .clear: origin = nil
+            case .remember: origin = positionBeforeJump ?? (to == position ? nil : position)
+            }
+            guard library.setReadingExcursion(book.id, position: to, returnPosition: origin) else { return }
+            positionBeforeJump=origin; book.returnPosition=origin; self.searchMatch=searchMatch
+            richSelection=nil; richSpan=nil; pendingRichAnchor=to; position=to; book.position=to
+            let index=document.index(containing:to)
+            if index != chapterIndex { richTotal=0 }
+            chapterIndex=index; richCommand = .init(action:"jump",number:to); return
+        }
         navigation = Navigation(target: .position(min(max(0, offset), max(0, source.length - 1))),
                                 history: history, searchMatch: searchMatch)
     }
@@ -1403,6 +1450,11 @@ struct Reader: View {
 
     @discardableResult
     private func addBookmark() -> Bool {
+        if formatted, let span = richSpan, bookmarkOnPage == nil {
+            let length = min(span.length, 60)
+            let q = source.substring(with: source.rangeOfComposedCharacterSequences(for: NSRange(location: span.location, length: length)))
+            return saveMark(ReadingMark(kind: .bookmark, offset: span.location, quote: q, anchorPrefix: ReadingMark.prefix(in: source, at: span.location)))
+        }
         guard bookmarkOnPage == nil, let pagination else { return false }
         let range = pagination.sourceRange(of: pageIndex)
         let count = min(range.length, 60)
@@ -1501,8 +1553,154 @@ struct Reader: View {
         documentRevision += 1
         paginationCache.removeAll()
         resetPaging()
-        navigation = Navigation(target: .position(offset))
+        if formatted { move(to:offset,history:.keep) } else { navigation = Navigation(target: .position(offset)) }
     }
+    private func setFormatted(_ value: Bool) {
+        guard book.format != .epub, formatted != value else { return }
+        guard library.change(book.id, { $0.formattedReading = value }) else { return }
+        book.formattedReading = value
+        cancelTransientPaging(); navigation = nil; richFailed = false; richSelection = nil
+        richPage = 0; richTotal = 0; richSpan = nil; pendingRichAnchor = value ? position : nil
+        chapterIndex = document.index(containing: position)
+        formatted = value; controls = false
+        if !value { resetPaging(); navigation = Navigation(target: .position(position)) }
+    }
+
+    private var richViewport: some View {
+        let ch = document.chapters[chapterIndex]
+        let end = chapterIndex + 1 < document.chapters.count ? document.chapters[chapterIndex+1].start : source.length
+        let key = RichMarkupView.Key(book:book.id,start:ch.start,end:end,revision:documentRevision,prefix:content.markupCarry[ch.start] ?? "",mixed:book.format == .txt)
+        let paper = library.appearance.reading.paper(for:colorScheme)
+        let settings = activeSettings
+        let style = ["size":"\(settings.size)px", "line":String(1.25 + settings.lineSpacing/settings.size),
+                     "para":"\(settings.paragraphSpacing)px", "left":"\(settings.leftMargin)px", "right":"\(settings.rightMargin)px",
+                     "ink":Self.webColor(paper.ink), "paper":Self.webColor(paper.background), "tracking":"\(settings.tracking ?? 0)px"]
+        let projected = book.marks.compactMap { mark -> [Int]? in
+            guard mark.kind != .bookmark, markIndex.validIDs.contains(mark.id), mark.offset < end, mark.endOffset > ch.start else { return nil }
+            return [max(0,mark.offset-ch.start),min(end,mark.endOffset)-ch.start]
+        }
+        let hit = searchMatch.flatMap { match -> [Int]? in
+            let r=NSIntersectionRange(match,NSRange(location:ch.start,length:end-ch.start))
+            return r.length>0 ? [r.location-ch.start,NSMaxRange(r)-ch.start] : nil
+        }
+        let exposure = scenePhase == .active && panel == nil && markDraft == nil && !richType && !richFailed && !controls && richLink == nil ? richSpan : nil
+        return VStack(spacing:0) {
+            HStack {
+                Button { dismiss() } label: { Image(systemName:"chevron.left").frame(width:44,height:44) }
+                    .accessibilityLabel("返回书架")
+                Text(ch.opensPage ? ch.displayTitle : book.title).font(.subheadline).lineLimit(1).frame(maxWidth:.infinity)
+                Button {
+                    controls = true
+                    var choices = [
+                        FolioChoice(title:"显示原文",icon:"doc.plaintext") { setFormatted(false) },
+                        FolioChoice(title:"阅读排版",icon:"textformat.size") { richType=true },
+                        FolioChoice(title:"阅读进度",icon:"chart.bar") { open(.progress) },
+                        FolioChoice(title:"阅读偏好",icon:"gearshape") { open(.settings) }
+                    ]
+                    if positionBeforeJump != nil { choices.append(FolioChoice(title:"返回跳转前位置",icon:"arrow.uturn.backward") { returnToPreviousPosition() }) }
+                    richOptions(title:"排版阅读",choices:choices)
+                } label: { Image(systemName:"ellipsis.circle").frame(width:44,height:44) }
+                    .accessibilityLabel("排版阅读菜单").accessibilityIdentifier("rich.menu")
+            }.padding(.horizontal,8)
+            Divider()
+            if richFailed {
+                ContentUnavailableView { Label("排版视图未能打开", systemImage:"doc.text") }
+                    description: { Text("原文、进度和批注均保留，可以继续阅读。") }
+                    actions: { Button("显示原文") { setFormatted(false) } }
+            } else {
+                RichMarkupView(key:key,source:source,offset:pendingRichAnchor ?? position,style:style,marks:projected,
+                               search:hit,command:richCommand,onEvent:handleRichEvent)
+            }
+            Divider()
+            HStack(spacing:6) {
+                if let r=richSelection {
+                    Button("划线") { makeMark(.highlight,range:r); clearRichSelection() }
+                    Button("笔记") { makeMark(.note,range:r); clearRichSelection() }
+                    Spacer()
+                    Button("取消选区") { clearRichSelection() }
+                } else if controls {
+                    richButton("list.bullet","目录") { open(.directory) }
+                    richButton("magnifyingglass","全文搜索") { open(.search) }
+                    richButton(bookmarkOnPage == nil ? "bookmark" : "bookmark.fill","切换书签") { toggleBookmark() }
+                    richButton("bookmark.square","标记列表") { open(.marks) }
+                    richButton("textformat.size","阅读排版") { richType = true }
+                } else {
+                    richButton("chevron.backward","上一页") { richCommand = .init(action:"step",number:-1) }
+                    Button { controls.toggle() } label: {
+                        Text(richTotal>0 ? "\(richPage) / \(richTotal)" : "排版中…").font(.caption.monospacedDigit())
+                            .frame(maxWidth:.infinity,minHeight:44)
+                    }.accessibilityLabel(richTotal>0 ? "本章第 \(richPage) 页，共 \(richTotal) 页，显示工具栏" : "正在排版")
+                        .accessibilityIdentifier("rich.pages")
+                    richButton("chevron.forward","下一页") { richCommand = .init(action:"step",number:1) }
+                }
+            }.font(.callout).padding(.horizontal,12).frame(height:44)
+        }
+        .buttonStyle(.plain).foregroundStyle(Color(uiColor:paper.ink)).background(Color(uiColor:paper.background))
+        .task(id:exposure) {
+            guard let exposure, exposure.length>0 else { return }
+            do { try await Task.sleep(for:.milliseconds(1200)) } catch { return }
+            guard !Task.isCancelled, richSpan == exposure, formatted, scenePhase == .active, panel == nil,
+                  markDraft == nil, !controls, richLink == nil, !richType else { return }
+            library.recordChapterExposure(.init(start:exposure.location,end:NSMaxRange(exposure)),for:book.id)
+        }
+    }
+    private static func webColor(_ color: UIColor) -> String {
+        var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0
+        color.getRed(&r,green:&g,blue:&b,alpha:&a)
+        return String(format:"#%02x%02x%02x",Int((r*255).rounded()),Int((g*255).rounded()),Int((b*255).rounded()))
+    }
+    private func richButton(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action:action) { Image(systemName:icon).frame(maxWidth:.infinity,minHeight:44) }.accessibilityLabel(label)
+    }
+    private func clearRichSelection() { richSelection=nil;richCommand = .init(action:"clear",number:0) }
+    private func handleRichEvent(_ e: RichMarkupView.Event) {
+        guard formatted else { return }
+        switch e {
+        case .page(let p,let total,let r):
+            guard scenePhase == .active, r.location >= 0, NSMaxRange(r) <= source.length else { return }
+            richPage=p; richTotal=total; richSpan=r
+            // Keep an exact search/mark destination while it is on this page; ordinary turns
+            // checkpoint the first visible canonical character of the new page.
+            if let target=pendingRichAnchor, (NSLocationInRange(target,r) || target == NSMaxRange(r)) { persist(target) }
+            else if !NSLocationInRange(position,r) { persist(ReadingProgress(source:source).aligned(r.location)) }
+            pendingRichAnchor=nil
+        case .selection(let r):
+            richSelection=r.flatMap { span in
+                guard span.length>0, span.location>=0, NSMaxRange(span)<=source.length else { return nil }
+                return source.rangeOfComposedCharacterSequences(for:span)
+            }
+        case .chapter(let direction):
+            let next=chapterIndex+direction; guard document.chapters.indices.contains(next) else { return }
+            let at=direction>0 ? document.chapters[next].start : max(document.chapters[next].start,document.chapters[chapterIndex].start-1)
+            move(to:at,history:.keep)
+        case .chrome: if richSelection == nil { controls.toggle() }
+        case .link(let url): richLink=url
+        case .failed: richFailed=true
+        }
+    }
+    private var richTypography: some View {
+        NavigationStack {
+            Form {
+                Section("排版阅读") {
+                    Stepper("字号：\(Int(activeSettings.size))",value:Binding(get:{activeSettings.size},set:{ n in
+                        var s=activeSettings;s.size=n;library.setTypography(s,for:book.id)
+                    }),in:ReadingSettings.sizeRange,step:1)
+                    Stepper("段落间距：\(Int(activeSettings.paragraphSpacing))",value:Binding(get:{activeSettings.paragraphSpacing},set:{ n in
+                        var s=activeSettings;s.paragraphSpacing=n;library.setTypography(s,for:book.id)
+                    }),in:ReadingSettings.paragraphSpacingRange,step:1)
+                }
+                Section {
+                    Text("上下滑动连续阅读，左右滑动或点页脚翻页。宽表格、代码和公式可横向滑动。长按选字后可划线或写笔记。")
+                    if book.format == .md && document.markupSource == nil {
+                        Text("旧版导入时已简化部分格式。要恢复原件的排版，请重新导入并选择保留两本；旧书的批注会留在原版。")
+                    }
+                    Text("“显示原文”保留完整的原文分页、字体与跨页选字工具。")
+                }
+            }.navigationTitle("排版阅读").toolbar { Button("完成") { richType=false } }
+        }.folioOptionHost()
+    }
+
+
 }
 
 /// Only slow foreground transitions earn a status; preserve the previously readable page.

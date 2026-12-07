@@ -20,6 +20,14 @@ import Foundation
 
     static func importSamples() throws -> [URL] {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-folio-test-rich-import") || args.contains("-folio-test-rich-txt") {
+            try FileManager.default.createDirectory(at: root,withIntermediateDirectories:true)
+            let file=root.appendingPathComponent(args.contains("-folio-test-rich-txt") ? "本地排版样本.txt" : "本地排版样本.md")
+            let sample = "# 排版样本\n\n> **真正的引用**。\n\n| 数字 | 名称 |\n|---|---|\n| 3 | 三 |\n\n公式：$\\frac{1}{2}$。\n\n"
+            try (sample+String(repeating:"连续阅读测试，检查后续页的定位与返回。\n\n",count:100)).write(to:file,atomically:true,encoding:.utf8)
+            return [file]
+        }
         return try ["甲","乙"].map { edition in
             let path = root.appendingPathComponent(edition)
             try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)

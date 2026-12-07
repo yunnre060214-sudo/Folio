@@ -29,6 +29,9 @@ with zipfile.ZipFile(ipa) as archive:
 
     require(not any(path.startswith(base) and path.lower().endswith((".ttf", ".otf", ".ttc"))
                     for path in archive.namelist()), "Reader fonts must be imported locally, not bundled in the IPA")
+    for asset in ("FolioMarkup.html", "MarkupNotices.txt"):
+        source = Path(__file__).resolve().parents[1] / "Folio/Reader/Rich" / asset
+        require(archive.read(base + asset) == source.read_bytes(), "Offline Markdown resource missing or stale: " + asset)
     executable = archive.read(base + info["CFBundleExecutable"])
     magic, cpu, _, file_type, commands, _, _, _ = struct.unpack_from("<8I", executable)
     require(magic == 0xFEEDFACF and cpu == 0x0100000C and file_type == 2, "Expected an arm64 Mach-O executable")

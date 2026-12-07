@@ -4,3 +4,5 @@ Folio/Info.plist
 build/
 dist/
 __pycache__/
+
+Tools/Markup/node_modules/
