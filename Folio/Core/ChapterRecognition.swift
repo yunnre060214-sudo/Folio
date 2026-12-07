@@ -23,6 +23,11 @@ struct TextImportPreview: Sendable {
 struct ChapterReport: Sendable {
     private(set) var recognized = 0
     var emptyHeadings = 0
+    var contentsEntries = 0
+    var weakEntries = 0
+    var longBlocks = 0
+    var noHeadingsInLongText = false
+    var needsReview: Bool { emptyHeadings > 0 || duplicateCount > 0 || numberingCount > 0 || longBlocks > 0 || noHeadingsInLongText }
     private(set) var examples: [String] = []
     private(set) var duplicateCount = 0
     private(set) var numberingCount = 0
@@ -34,6 +39,10 @@ struct ChapterReport: Sendable {
 
     var warnings: [String] {
         var result: [String] = []
+        if noHeadingsInLongText { result.append("长文本未识别到卷章；请核对正文或调整章节规则。") }
+        if longBlocks > 0 { result.append("\(longBlocks) 段正文异常长，可能有漏识别的章名；长章本身也属正常。") }
+        if contentsEntries > 0 { result.append("\(contentsEntries) 行疑似前置目录或带页码的目录条目，已保留在原文，不重复建章。") }
+        if weakEntries > 0 { result.append("\(weakEntries) 个列表式编号缺少连续章节依据，已保留在正文。") }
         if emptyHeadings > 0 { result.append("\(emptyHeadings) 个无独立正文的标题已留在正文中") }
         if duplicateCount > 0 { result.append("\(duplicateCount) 个标题或编号重复") }
         if numberingCount > 0 { result.append("\(numberingCount) 处编号不连续或倒序") }
@@ -74,7 +83,7 @@ struct ChapterReport: Sendable {
         if examples.count < 6 { examples.append("重复 · \(title)") }
     }
 
-    private static func ordinal(_ label: String) -> Int? {
+    static func ordinal(_ label: String) -> Int? {
         let compact = label.filter { !$0.isWhitespace }.lowercased()
         let digits: Substring
         if compact.hasPrefix("第"), let last = compact.last, "章节節回话話集幕".contains(last) {
@@ -87,6 +96,7 @@ struct ChapterReport: Sendable {
             return nil
         }
         guard !digits.isEmpty, digits.count <= 12 else { return nil }
+        if compact.hasPrefix("chapter"), let value = TXTDirectory.roman(String(digits)) { return value }
         let numerals: [Character: Int] = [
             "零": 0, "〇": 0, "一": 1, "壹": 1, "二": 2, "贰": 2, "貳": 2, "两": 2, "兩": 2,
             "三": 3, "叁": 3, "參": 3, "四": 4, "肆": 4, "五": 5, "伍": 5, "六": 6, "陆": 6,

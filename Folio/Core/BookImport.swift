@@ -29,6 +29,8 @@ struct PreparedBook: Sendable {
     let item: ImportedBook
     let encoding: TextEncoding?
     let report: ChapterReport?
+    let encodingWarning: String?
+    var needsReview: Bool { encodingWarning != nil || report?.needsReview == true }
     let removedAds: Int
     let cover: Data?
 
@@ -136,10 +138,10 @@ enum BookLoader {
                         let input = ImportInput.entry(archive: archive, name: entry, container: name)
                         let bytes = try archive.size(of: entry)
                         if bytes > fileLimit {
-                            batch.failures.append(ImportFailure(name: input.label, message: ImportError.tooLarge.localizedDescription,
+                            batch.failures.append(ImportFailure(name: input.label, message: ImportIssue(ImportError.tooLarge).message,
                                                                 retry: nil))
                         } else if bytes > 160 * 1_024 * 1_024 - acceptedBytes {
-                            batch.failures.append(ImportFailure(name: input.label, message: ImportError.archiveLimit.localizedDescription,
+                            batch.failures.append(ImportFailure(name: input.label, message: ImportIssue(ImportError.archiveLimit).message,
                                                                 retry: nil))
                         } else {
                             acceptedBytes += bytes
@@ -154,7 +156,8 @@ enum BookLoader {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                batch.failures.append(ImportFailure(name: name, message: error.localizedDescription, retry: .file(file)))
+                let issue = ImportIssue(error, name: name)
+                batch.failures.append(ImportFailure(name: name, message: issue.message, retry: issue.canRetry ? .file(file) : nil))
             }
         }
         return batch
@@ -182,6 +185,7 @@ enum BookLoader {
         let document: BookDocument
         var encoding: TextEncoding?
         var report: ChapterReport?
+        var encodingWarning: String?
         var removedAds = 0
         var cover: Data?
         switch source.format {
@@ -197,13 +201,14 @@ enum BookLoader {
                                                  rule: options.rule, pattern: options.pattern, filterAds: options.filterAds)
             document = preview.document
             encoding = decoded.encoding
+            encodingWarning = decoded.warning
             report = preview.scan.report
             removedAds = preview.removedAds
         }
         let book = Book(id: source.digest, title: title, author: author, format: source.format,
                         length: document.text.utf16.count, sourceDigest: source.digest)
         return PreparedBook(item: ImportedBook(book: book, document: document), encoding: encoding,
-                            report: report, removedAds: removedAds, cover: cover)
+                            report: report, encodingWarning: encodingWarning, removedAds: removedAds, cover: cover)
     }
 }
 

@@ -35,15 +35,15 @@ enum TextEncoding: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    static func decode(_ data: Data, using choice: Self) throws -> (text: String, encoding: Self) {
+    static func decode(_ data: Data, using choice: Self) throws -> (text: String, encoding: Self, warning: String?) {
         if data.isEmpty { throw ImportError.empty }
         if choice != .automatic {
             guard let text = choice.decoded(data) else { throw ImportError.encoding }
-            return (text, choice)
+            return (text, choice, qualityWarning(text))
         }
         for encoding in [Self.utf8, .utf16LE, .utf16BE] where data.starts(with: encoding.byteOrderMark) {
             guard let text = encoding.decoded(data) else { throw ImportError.encoding }
-            return (text, encoding)
+            return (text, encoding, qualityWarning(text))
         }
 
         let sample = Array(data.prefix(1_024))
@@ -51,12 +51,13 @@ enum TextEncoding: String, CaseIterable, Identifiable, Sendable {
         let evenZeroes = sample.enumerated().count { $0.offset % 2 == 0 && $0.element == 0 }
         if max(oddZeroes, evenZeroes) > sample.count / 10, min(oddZeroes, evenZeroes) * 3 < max(oddZeroes, evenZeroes) {
             let encoding: Self = oddZeroes > evenZeroes ? .utf16LE : .utf16BE
-            if let text = encoding.decoded(data) { return (text, encoding) }
+            if let text = encoding.decoded(data) { return (text, encoding, qualityWarning(text)) }
         }
-        if let text = Self.utf8.decoded(data) { return (text, .utf8) }
+        if let text = Self.utf8.decoded(data) { return (text, .utf8, qualityWarning(text)) }
 
         // Single-byte punctuation, ASCII newlines, and Chinese chapter vocabulary help distinguish legacy encodings.
         var best: (text: String, encoding: Self, score: Int)?
+        var runnerUp: Int?
         for encoding in [Self.gb18030, .big5, .utf16LE, .utf16BE] {
             try Task.checkCancellation()
             let isUTF16 = encoding == .utf16LE || encoding == .utf16BE
@@ -69,10 +70,25 @@ enum TextEncoding: String, CaseIterable, Identifiable, Sendable {
             }
             guard let text = encoding.decoded(data) else { continue }
             let score = languageScore(text)
-            if score > (best?.score ?? Int.min) { best = (text, encoding, score) }
+            if score > (best?.score ?? Int.min) {
+                runnerUp = best?.score
+                best = (text, encoding, score)
+            } else if score > (runnerUp ?? Int.min) { runnerUp = score }
         }
-        if let best { return (best.text, best.encoding) }
+        if let best {
+            let uncertain = runnerUp.map { best.score - $0 <= max(8, abs(best.score) / 14) } ?? false
+            return (best.text, best.encoding, qualityWarning(best.text) ?? (uncertain ?
+                    "多种编码都可解读这份文本。请核对正文预览，必要时手动切换编码。" : nil))
+        }
         throw ImportError.encoding
+    }
+
+    private static func qualityWarning(_ text: String) -> String? {
+        // Flag recurring mojibake signatures, never transcode or repair the original.
+        let prefix = String(text.prefix(3_000))
+        let patterns = ["锟斤拷", "ï¿½", "â€™", "â€œ", "â€", "Ã©", "Ã¨", "ã€", "銆傘"]
+        let count = patterns.reduce(0) { $0 + prefix.components(separatedBy: $1).count - 1 }
+        return count >= 2 ? "样本文字含多处常见乱码痕迹。请核对预览；若源文件已乱码，切换编码可能无效。" : nil
     }
 
     private func decoded(_ data: Data) -> String? {

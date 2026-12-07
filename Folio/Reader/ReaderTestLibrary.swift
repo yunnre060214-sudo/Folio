@@ -18,6 +18,17 @@ import Foundation
         return defaults
     }()
 
+    static func importSamples() throws -> [URL] {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        return try ["甲","乙"].map { edition in
+            let path = root.appendingPathComponent(edition)
+            try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+            let file = path.appendingPathComponent("书页.txt")
+            try "════ 第一卷 风 ════\n第1章 到站\n这是版本\(edition)的正文。".write(to: file, atomically: true, encoding: .utf8)
+            return file
+        }
+    }
+
     static func make() -> Library {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Folio-UI-" + (sessionID ?? UUID()).uuidString, isDirectory: true)

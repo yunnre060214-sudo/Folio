@@ -117,6 +117,14 @@ struct Shelf: View {
             activeBook = ""
             pendingShelfRestore = returnLocation
             returnLocation = nil
+            presentPendingImports()
+        }
+        .overlay(alignment: .top) {
+            if !readingPath.isEmpty && !pendingImportFiles.isEmpty {
+                Text("已接收文件，返回书架即可预览导入")
+                    .font(.footnote).padding(8).background(FolioColors.paper)
+                    .allowsHitTesting(false)
+            }
         }
         .onOpenURL { enqueueImports([$0]) }
     }
@@ -223,6 +231,13 @@ struct Shelf: View {
             }
             Button { showSettings = true } label: { FolioIcon("gearshape") }
                 .accessibilityLabel("阅读设置")
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-folio-test-import-review") {
+                Button("样本") {
+                    if let files = try? ReaderTestLibrary.importSamples() { enqueueImports(files) }
+                }.accessibilityIdentifier("test.import")
+            }
+            #endif
             Button { showImporter = true } label: { FolioIcon("plus") }
                 .accessibilityLabel("导入书籍")
         }
@@ -461,7 +476,7 @@ struct Shelf: View {
             })
         }
         choices.append(FolioChoice(title: "删除书籍", icon: "trash", isDestructive: true) {
-            options(title: "删除书籍及其阅读记录？", detail: book.title, choices: [
+            options(title: "删除书籍及其阅读记录？", detail: "《\(book.title)》的本机副本、导入原件、进度和批注会一并删除。「文件」中的源文件不受影响。", choices: [
                 FolioChoice(title: "删除书籍", icon: "trash", isDestructive: true) {
                     guard let current = library.book(book.id) else { return }
                     library.remove(current)
@@ -524,8 +539,8 @@ struct Shelf: View {
         pendingImportFiles += files
         options.dismiss()
         cancelOpening()
-        if !readingPath.isEmpty { readingPath.removeAll() }
-        else if showSettings { showSettings = false }
+        if !readingPath.isEmpty { return }
+        if showSettings { showSettings = false }
         else if editingBook != nil { editingBook = nil }
         else if exportFile != nil { exportFile = nil }
         else { presentPendingImports() }
