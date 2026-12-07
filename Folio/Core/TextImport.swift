@@ -51,12 +51,16 @@ enum TextImport {
             var cursor = 0, row = 0
             var contentsRow: Int?
             var protectedBlock = MarkdownSignals.BlockState()
+            let protectedTXT = !markdown && rule == .automatic ? MarkdownSignals.closedBlocks(source) : []
+            var protectedIndex = 0
             while cursor < source.length {
                 try Task.checkCancellation()
                 var end = 0, contentsEnd = 0
                 source.getLineStart(nil, end: &end, contentsEnd: &contentsEnd,
                                     for: NSRange(location: cursor, length: 0))
-                if rule == .automatic || markdown {
+                while protectedIndex < protectedTXT.count, NSMaxRange(protectedTXT[protectedIndex]) <= cursor { protectedIndex += 1 }
+                if protectedIndex < protectedTXT.count, NSLocationInRange(cursor,protectedTXT[protectedIndex]) { row += 1; cursor = end; continue }
+                if markdown {
                     let head = source.substring(with: NSRange(location: cursor, length: min(contentsEnd - cursor, 1024)))
                     if protectedBlock.consume(head as NSString) { row += 1; cursor = end; continue }
                     // Lower Markdown levels stay inside the current section with their own heading style.

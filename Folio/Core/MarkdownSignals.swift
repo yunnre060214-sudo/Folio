@@ -45,8 +45,25 @@ enum MarkdownSignals {
         }
     }
 
+    /// TXT prose can contain a lone separator resembling a fence. Do not hide subsequent
+    /// chapter headings unless that block has a real closing delimiter.
+    static func closedBlocks(_ source: NSString) -> [NSRange] {
+        guard source.rangeOfCharacter(from: CharacterSet(charactersIn:"\u{60}~$\\")).location != NSNotFound else { return [] }
+        var result:[NSRange]=[], state=BlockState(), i=0, start=0
+        while i<source.length {
+            if Task.isCancelled { return [] }
+            var end=0,contents=0
+            source.getLineStart(nil,end:&end,contentsEnd:&contents,for:NSRange(location:i,length:0))
+            let was=state.marker, line=source.substring(with:NSRange(location:i,length:min(contents-i,1024))) as NSString
+            _=state.consume(line)
+            if was==0, state.marker != 0 { start=i }
+            if was != 0, state.marker==0 { result.append(NSRange(location:start,length:end-start)) }
+            i=end
+        }
+        return result
+    }
     private static let pattern = try! NSRegularExpression(pattern:
-        #"(?m)^(?: {0,3}(?:#{1,6}[ \t]+\S|>[ \t]+\S|[-*+] \[[ xX]\] |\x60{3,}[^\x60]*$|~{3,}[^~]*$)|[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*\|[ \t]*:?-{3,}:?)|(?<!\\)(?:\x60+[^\x60\n]+\x60+|\*\*[^\s*\n][^*\n]{0,512}\*\*|~~\S[^~\n]{0,512}~~|!?\[[^\]\n]{1,512}\]\([^)\n]{1,1024}\)|\$(?![\s$0-9])[^$\n]{1,1024}(?<!\s)\$|\$[0-9]+[+=*/^_{}\\-][^$\n]{1,1024}\$|\$\$|\\\(|\\\[)"#)
+        #"(?m)^(?: {0,3}(?:#{1,6}[ \t]+\S|>[ \t]+\S|[-*+] \[[ xX]\] |[-+*][ \t]+\S)|[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*\|[ \t]*:?-{3,}:?)|(?<!\\)(?:\x60+[^\x60\n]+\x60+|\*\*[^\s*\n][^*\n]{0,512}\*\*|(?<![\p{L}\p{N}_])__(?=\S)[^_\n]{1,512}__|(?<![\p{L}\p{N}*])\*(?=\S)[^*\n]{1,512}(?<!\s)\*(?![\p{L}\p{N}])|~~\S[^~\n]{0,512}~~|!?\[[^\]\n]{1,512}\]\([^)\n]{1,1024}\)|\$(?![\s$0-9])[^$\n]{1,1024}(?<!\s)\$|\$[0-9]+[+=*/^_{}\\-][^$\n]{1,1024}\$|\$\$[^$\n]{1,1024}\$\$|\\\([^\n]{1,1024}\\\)|\\\[[^\n]{1,1024}\\\])"#)
     static func detect(_ source: NSString) -> Bool {
         let probes = CharacterSet(charactersIn: "#>\u{60}~*[$\\|-")
         let value = source as String
@@ -60,7 +77,7 @@ enum MarkdownSignals {
             if i+len == source.length { break }
             i += len-1024
         }
-        return false
+        return !closedBlocks(source).isEmpty
     }
 
     /// Determine open code/math fences at synthetic continuation starts. Each document is scanned at most

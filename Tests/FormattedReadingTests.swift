@@ -13,7 +13,7 @@ final class FormattedReadingTests: XCTestCase {
         XCTAssertEqual(source.substring(with:doc.search(for:"**原文").first!.sourceRange),"**原文")
     }
     func testTXTGateDoesNotStealNovelsOrLiterals() throws {
-        for s in ["价格 $10 或 $20，3 > 2，#话题，foo_bar。", "第1章 灯\n房门开了。\n第2章 桥\n另一段正文。", "A | B\n1. 开门。"] {
+        for s in ["价格 $10 或 $20，3 > 2，#话题，foo_bar。", "第1章 灯\n房门开了。\n第2章 桥\n另一段正文。", "A | B\n1. 开门。","~~~\n第1章 灯\n仍能分章。","票价 $10 和 $20"] {
             XCTAssertFalse(MarkdownSignals.detect(s as NSString),s)
         }
         for s in ["正文\n> 真正的引用", "配方：$x^2$。", "§§中间 § 符号§§".replacingOccurrences(of:"§",with:"\u{60}"),
@@ -21,6 +21,8 @@ final class FormattedReadingTests: XCTestCase {
             XCTAssertTrue(MarkdownSignals.detect(s as NSString),s)
         }
         let raw="第1章 灯\n正文\n~~~txt\n第2章 样例\n~~~\n第3章 桥\n继续读。"
+        let unclosed=try TextImport.read("~~~\n第1章 灯\n正文。\n第2章 桥\n正文。",markdown:false)
+        XCTAssertEqual(unclosed.chapters.filter(\.opensPage).map(\.number),["第1章","第2章"])
         let d=try TextImport.read(raw,markdown:false)
         XCTAssertEqual(d.text,raw);XCTAssertEqual(d.chapters.map(\.number),["第1章","第3章"])
     }

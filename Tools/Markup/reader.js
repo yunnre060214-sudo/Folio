@@ -5,6 +5,7 @@ import {gfmFromMarkdown} from 'mdast-util-gfm';
 import {math} from 'micromark-extension-math';
 import {mathFromMarkdown} from 'mdast-util-math';
 import katex from 'katex';
+import {decodeString} from 'micromark-util-decode-string';
 
 const view = document.querySelector('#viewport'), body = document.querySelector('#article');
 const extension = {extensions:[gfm(),math()], mdastExtensions:[gfmFromMarkdown(),mathFromMarkdown()]};
@@ -45,6 +46,27 @@ function spanFor(n,e,display,atomic=false){
   return e
 }
 function leaf(n,tag,text,cls){const e=el(tag,cls);e.textContent=text;return spanFor(n,e,text)}
+// Keep ordinary letters selectable even when the same text leaf also contains an escape,
+// entity or a multi-line quote's source prefix. Only indivisible entities map as whole atoms.
+function mappedText(n,value){
+  const a=n.position.start.offset,b=n.position.end.offset,src=raw.slice(a,b);
+  if(src===value)return leaf(n,'span',value);
+  const units=[];let i=0,j=0;
+  while(i<src.length&&j<value.length){
+    if(src[i]==='\\'&&src[i+1]===value[j]&&/[!-\/:-@\[-`{-~]/.test(value[j])){i++;continue}
+    if(src[i]==='&'){const m=/^&(?:#\d{1,7}|#[xX][a-f0-9]{1,6}|[a-z][a-z0-9]{0,31});/i.exec(src.slice(i,i+36));
+      if(m){const v=decodeString(m[0]);if(v!==m[0]&&value.startsWith(v,j)){units.push([a+i,a+i+m[0].length,v,false]);i+=m[0].length;j+=v.length;continue}}}
+    if(src[i]===value[j]){const from=i,to=j;do{i++;j++}while(i<src.length&&j<value.length&&src[i]===value[j]&&src[i]!=='&');
+      units.push([a+from,a+i,value.slice(to,j),true]);continue}
+    if(i>0&&src[i-1]==='\n'){const m=/^(?:[ \t]*(?:>[ \t]?))+[ \t]*|^[ \t]+/.exec(src.slice(i));if(m){i+=m[0].length;continue}}
+    return spanFor(n,Object.assign(el('span'),{textContent:value}),null,true)
+  }
+  if(j!==value.length||i!==src.length)return spanFor(n,Object.assign(el('span'),{textContent:value}),null,true);
+  const out=el('span');
+  for(const [start,end,text,exact] of units){const child=el('span');child.textContent=text;
+    spanFor({position:{start:{offset:start},end:{offset:end}}},child,exact?text:null,!exact);out.append(child)}
+  return out
+}
 function inlineRaster(url){
   const m=/^data:image\/(png|jpeg);base64,([a-z0-9+/=]{1,300000})$/i.exec(url||'');if(!m)return false;
   let b;try{b=Uint8Array.from(atob(m[2]),c=>c.charCodeAt(0))}catch{return false}
@@ -63,7 +85,7 @@ function make(n,depth=0){
   const children=()=>{for(const c of n.children||[]){const x=make(c,depth+1);if(x)e.append(x)}};
   switch(n.type){
   case 'root':e=el('div');children();return e;
-  case 'text':return leaf(n,'span',priceMask?n.value.replaceAll(priceMask,'$'):n.value);
+  case 'text':return mappedText(n,priceMask?n.value.replaceAll(priceMask,'$'):n.value);
   case 'inlineCode':return leaf(n,'code',priceMask?n.value.replaceAll(priceMask,'$'):n.value);
   case 'code':e=el('pre');e.append(leaf(n,'code',priceMask?n.value.replaceAll(priceMask,'$'):n.value));return e;
   case 'html':return leaf(n,'code',n.value,'literal');
@@ -169,7 +191,7 @@ function decorate(m,s){
     a+=prefix;b+=prefix;let lo=0,hi=leaves.length;
     while(lo<hi){const mid=(lo+hi)>>1;if(leaves[mid].b<=a)lo=mid+1;else hi=mid}
     for(let i=lo;i<leaves.length&&leaves[i].a<b;i++){const l=leaves[i];
-      if(l.exact&&l.node){const r=document.createRange();r.setStart(l.node,clamp(a-l.a,0,l.node.length));r.setEnd(l.node,clamp(b-l.a,0,l.node.length));arr.push(r)}
+      if(l.exact&&l.node&&window.CSS?.highlights&&typeof Highlight!=='undefined'){const r=document.createRange();r.setStart(l.node,clamp(a-l.a,0,l.node.length));r.setEnd(l.node,clamp(b-l.a,0,l.node.length));arr.push(r)}
       else l.e.classList.add(cls)
     }
   };

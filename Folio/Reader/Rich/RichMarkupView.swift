@@ -31,7 +31,7 @@ struct RichMarkupView: UIViewRepresentable {
         view.isOpaque = false; view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
         view.scrollView.contentInsetAdjustmentBehavior = .never
-        view.allowsBackForwardNavigationGestures = false
+        view.allowsBackForwardNavigationGestures = false; view.allowsLinkPreview = false
         view.navigationDelegate = context.coordinator
         context.coordinator.boot(view)
         return view

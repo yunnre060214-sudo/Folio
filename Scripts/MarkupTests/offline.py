@@ -58,8 +58,7 @@ let price = "$x$"
     assert "$10 和 $20" in visible and "foo_bar" in visible and r"\UnknownFolioCommand" in visible
     assert page.locator("img").count()==0 and page.locator("a").get_attribute("href")=="https://example.com/a"
     assert requests==[asset.as_uri()],requests
-    page.evaluate("""() => {let t=document.querySelector('strong span').firstChild; let r=new Range();r.setStart(t,1);r.setEnd(t,3);getSelection().removeAllRanges();getSelection().addRange(r)}""")
-    page.wait_for_function("events.some(x=>x.kind==='selection'&&x.b>x.a)")
+    page.evaluate("""() => {let t=document.querySelector('strong span').firstChild; let r=new Range();r.setStart(t,1);r.setEnd(t,3);getSelection().removeAllRanges();getSelection().addRange(r);document.dispatchEvent(new Event('selectionchange'))}""")
     selected=page.evaluate("events.filter(x=>x.kind==='selection'&&x.b>x.a).at(-1)")
     assert source.encode("utf-16-le")[selected["a"]*2:selected["b"]*2].decode("utf-16-le")=="重强"
     load(("第一行：👩🏽‍🚀正文重复，供重排与翻页。\n\n"*200)+"最后一行")
@@ -71,6 +70,20 @@ let price = "$x$"
     page.evaluate("folio.jump(0)");assert page.evaluate("events.filter(e=>e.kind==='page').at(-1).page")==1
     load("# fenced\n$x$\n"+chr(96)*3+"\n恢复正文",chr(96)*3+"\n")
     assert page.locator("h1,math").count()==0 and "$x$" in page.locator("pre code").inner_text()
+    # A partial selection in a leaf containing escaped syntax still maps to the exact raw letters.
+    escaped=r"ABC\*DEF &amp; G"
+    load(escaped)
+    page.evaluate("""() => {const n=[...document.querySelectorAll('[data-leaf]')].find(e=>e.textContent.includes('DEF')).firstChild;const p=n.textContent.indexOf('DEF'),r=new Range();r.setStart(n,p);r.setEnd(n,p+3);getSelection().removeAllRanges();getSelection().addRange(r);document.dispatchEvent(new Event('selectionchange'))}""")
+    sel=page.evaluate("events.filter(e=>e.kind==='selection').at(-1)");assert escaped[sel["a"]:sel["b"]]=="DEF"
+    load(r"票价 $10，另有 $20；公式 $5$、$2+3$ 和 $x$。")
+    assert page.locator("math").count()==3 and "$10" in page.locator("article").inner_text()
+    load(r"这是一个未结束的块。"+"\n$$\n"+r"\frac{1}{2}")
+    assert page.locator("math").count()==0 and "$$" in page.locator("article").inner_text()
+    png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO5YjRsAAAAASUVORK5CYII="
+    load("![内嵌图片](data:image/png;base64,"+png+")")
+    assert page.locator("img").count()==1 and page.locator("img").get_attribute("alt")=="内嵌图片"
+    # Safe link/image fallback. No remote subresource was fetched; the only optional image URL was local data.
+    assert all(url==asset.as_uri() or url.startswith("data:image/png;") for url in requests)
     print("offline DOM verified: blocks, tables, math, code, literals, no external requests, source selection and paging")
     browser.close()
 
