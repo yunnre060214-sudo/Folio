@@ -115,7 +115,7 @@ struct ZIP {
             guard success == 1 else { throw ImportError.archive }
             output = decoded
         default:
-            throw ImportError.archive
+            throw ImportError.unsupportedCompression
         }
         guard output.withUnsafeBytes({ folio_crc32($0.bindMemory(to: UInt8.self).baseAddress, entry.size) }) == entry.checksum
         else { throw ImportError.archive }

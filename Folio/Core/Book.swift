@@ -224,7 +224,7 @@ extension ReadingMark.Kind: Sendable {}
 enum ImportError: LocalizedError {
     case unsupported, empty, tooLarge, encoding, archive, epub, protected, invalidFont, invalidPosition
     case emptyArchive, archiveLimit, chapterPattern, chapterPatternTimeout, tooManyChapters, conflictingFont
-    case replacementChangesText, replacementUnavailable
+    case replacementChangesText, replacementUnavailable, unsupportedCompression, replacementSourceMismatch
 
     var errorDescription: String? {
         switch self {
@@ -244,6 +244,8 @@ enum ImportError: LocalizedError {
         case .chapterPatternTimeout: return "章节正则匹配超时，请缩小匹配范围或简化规则。"
         case .tooManyChapters: return "识别到超过 50,000 个标题，请缩小章节规则的匹配范围。"
         case .replacementChangesText: return "当前导入设置改变了正文。请选择保留两本，以保存原书的阅读位置和批注。"
+        case .unsupportedCompression: return "压缩方式不受支持。"
+        case .replacementSourceMismatch: return "原文件内容不同，不能覆盖已有书籍。请保留为独立版本。"
         case .replacementUnavailable: return "书架上已找不到要替换的原书。"
         }
     }

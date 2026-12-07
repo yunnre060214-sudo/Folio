@@ -27,7 +27,7 @@ struct ImportReview: View {
             Group {
                 if let batch, index >= batch.inputs.count {
                     summary
-                } else if let current, let batch {
+                } else if let current, let batch, batch.inputs.indices.contains(index) {
                     ImportPreviewPanel(source: current, fileLabel: batch.inputs[index].label,
                                        index: index, total: batch.inputs.count, duplicate: library.duplicate(of: current),
                                        canBatch: index + 1 < batch.inputs.count && !bulk, saving: saving,
@@ -67,7 +67,7 @@ struct ImportReview: View {
             } catch is CancellationError {
                 return
             } catch {
-                failures = [ImportFailure(name: "导入文件", message: error.localizedDescription, retry: nil)]
+                failures = [ImportFailure(name: "导入文件", message: ImportIssue(error).message, retry: nil)]
                 batch = ImportBatch()
             }
         }
@@ -83,6 +83,11 @@ struct ImportReview: View {
                     do {
                         let preview = try await prepareImportWork { try BookLoader.prepare(source) }
                         try Task.checkCancellation()
+                        if preview.needsReview || library.sameTitle(as: preview.item.book.title, excluding: source) != nil {
+                            bulk = false
+                            current = source
+                            return
+                        }
                         saving = true
                         defer { saving = false }
                         let book = try await library.storeImport(preview, source: source, decision: .add)
@@ -95,11 +100,13 @@ struct ImportReview: View {
                         bulk = false
                     }
                 }
+                bulk = false
                 current = source
             } catch is CancellationError {
                 return
             } catch {
-                failures.append(ImportFailure(name: input.label, message: error.localizedDescription, retry: .item(input)))
+                let issue = ImportIssue(error, name: input.label)
+                failures.append(ImportFailure(name: input.label, message: issue.message, retry: issue.canRetry ? .item(input) : nil))
                 advance()
             }
         }
@@ -107,7 +114,7 @@ struct ImportReview: View {
 
     private var summary: some View {
         List {
-            Section {
+            Section("导入结果") {
                 Text("已导入 \(successful.count) 本")
                 if skipped > 0 { Text("已跳过 \(skipped) 项") }
             }
@@ -127,7 +134,12 @@ struct ImportReview: View {
                     }
                 }
             }
-            Button("完成") { close() }.fontWeight(.semibold)
+            if successful.count == 1, failures.isEmpty, let book = successful.first {
+                Button("开始阅读《\(book.title)》") { close(open: book) }
+                    .accessibilityIdentifier("import.read")
+            }
+            Button("返回书架") { close() }.fontWeight(.semibold)
+                .accessibilityIdentifier("import.done")
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -146,19 +158,19 @@ struct ImportReview: View {
                 let book = try await library.storeImport(preview, source: current, decision: decision)
                 successful.append(book)
                 if startBulk { bulk = true }
-                if batch?.inputs.count == 1, failures.isEmpty { close() } else { advance() }
+                advance()
             } catch is CancellationError {
                 return
             } catch {
-                saveError = error.localizedDescription
+                saveError = ImportIssue(error, name: current.filename).message
             }
         }
     }
 
-    private func skip(_ failure: String?) {
+    private func skip(_ failure: ImportIssue?) {
         if let failure, let batch {
             let item = batch.inputs[index]
-            failures.append(ImportFailure(name: item.label, message: failure, retry: .item(item)))
+            failures.append(ImportFailure(name: item.label, message: failure.message, retry: failure.canRetry ? .item(item) : nil))
         }
         else { skipped += 1 }
         advance()
@@ -170,9 +182,8 @@ struct ImportReview: View {
         index += 1
     }
 
-    private func close() {
+    private func close(open book: Book? = nil) {
         saveTask?.cancel()
-        let book = failures.isEmpty && batch?.inputs.count == 1 ? successful.first : nil
         finished(book)
         dismiss()
     }
@@ -201,8 +212,9 @@ struct ImportReview: View {
                     return
                 } catch {
                     failures.removeAll { $0.id == id }
-                    failures.append(ImportFailure(name: file.url.lastPathComponent, message: error.localizedDescription,
-                                                  retry: .file(file)))
+                    let issue = ImportIssue(error, name: file.url.lastPathComponent)
+                    failures.append(ImportFailure(name: file.url.lastPathComponent, message: issue.message,
+                                                  retry: issue.canRetry ? .file(file) : nil))
                 }
             }
         }
@@ -218,17 +230,19 @@ private struct ImportPreviewPanel: View {
     let canBatch: Bool
     let saving: Bool
     let saveError: String?
-    let skip: (String?) -> Void
+    let skip: (ImportIssue?) -> Void
     let save: (PreparedBook, Library.ImportDecision, Bool) -> Void
 
     @State private var options = ImportOptions()
     @State private var ready: ImportOptions?
     @State private var preview: PreparedBook?
-    @State private var previewError: String?
+    @EnvironmentObject private var library: Library
+    @State private var previewError: ImportIssue?
 
     var body: some View {
         let activePreview = ready == options ? preview : nil
         let error = ready == options ? previewError : nil
+        let sameTitle = activePreview.flatMap { library.sameTitle(as: $0.item.book.title, excluding: source) }
         List {
             Section {
                 Text(fileLabel)
@@ -261,6 +275,9 @@ private struct ImportPreviewPanel: View {
                 }
             }
             if let activePreview {
+                if let warning = activePreview.encodingWarning {
+                    Section("编码需核对") { Text(warning).font(.footnote) }
+                }
                 if !activePreview.excerpt.isEmpty {
                     Section("正文预览") {
                         Text(activePreview.excerpt).font(.body).textSelection(.enabled).lineLimit(8)
@@ -269,19 +286,24 @@ private struct ImportPreviewPanel: View {
                 ChapterPreview(chapters: activePreview.item.document.chapters, report: activePreview.report,
                                rule: options.rule)
             } else if let error {
-                Section("预览失败") { Text(error) }
+                Section("预览失败") { Text(error.message) }
             } else {
                 Section { ProgressView("正在解析") }
             }
             if let saveError { Section("保存失败") { Text(saveError) } }
             if let duplicate {
-                Section {
+                Section("相同原文件") {
                     Text("书架中已有《\(duplicate.title)》")
-                    Text("替换会更新目录，并保留书籍资料、进度和批注。").font(.footnote)
+                    Text("更新原书目录会保留进度和批注；若解析改变了正文，则只能保留两本。").font(.footnote)
+                }
+            } else if let sameTitle {
+                Section("同名但内容不同") {
+                    Text("书架已有《\(sameTitle.title)》。新版本将作为独立书籍保存，两本书的进度和批注互不影响。")
+                        .font(.footnote)
                 }
             } else if canBatch {
                 Section {
-                    Text("批量导入时，其余书籍使用默认设置，遇到重复文件或解析问题时暂停确认。")
+                    Text("批量导入时，其余书籍使用默认设置，遇到同名、重复、编码或分章异常时暂停确认。")
                         .font(.footnote)
                 }
             }
@@ -301,14 +323,15 @@ private struct ImportPreviewPanel: View {
                             .padding(.horizontal, 4)
                         Spacer()
                         if let activePreview, let duplicate {
-                            Button("替换原书") { save(activePreview, .replace(duplicate.id), false) }
+                            Button("更新原书目录") { save(activePreview, .replace(duplicate.id), false) }
                             primary("保留两本") { save(activePreview, .keepBoth, false) }
                         } else if let activePreview {
-                            if canBatch {
+                            if canBatch, sameTitle == nil {
                                 Button("批量导入") { save(activePreview, .add, true) }
                                     .accessibilityLabel("导入本书及其余书籍")
                             }
-                            primary("导入本书") { save(activePreview, .add, false) }
+                            primary(sameTitle == nil ? "导入本书" : "作为另一本导入") { save(activePreview, .add, false) }
+                                .accessibilityIdentifier("import.commit")
                         }
                     }
                 }
@@ -331,7 +354,7 @@ private struct ImportPreviewPanel: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 preview = nil
-                previewError = error.localizedDescription
+                previewError = ImportIssue(error, name: source.filename)
             }
             ready = request
         }

@@ -343,6 +343,15 @@ final class Library: ObservableObject {
         books.first { $0.format == source.format && ($0.sourceDigest ?? $0.id) == source.digest }
     }
 
+    func sameTitle(as title: String, excluding source: BookImportSource) -> Book? {
+        let key = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return books.first {
+            ($0.format != source.format || ($0.sourceDigest ?? $0.id) != source.digest) &&
+            $0.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                .compare(key, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame
+        }
+    }
+
     enum ImportDecision {
         case add, keepBoth, replace(String)
     }
@@ -353,7 +362,13 @@ final class Library: ObservableObject {
         defer { ReadingTrace.signposter.endInterval("Save Imported Book", timing) }
         let document = preview.item.document
         let existingURL: URL?
-        if case .replace(let id) = decision { existingURL = documentURL(id) }
+        if case .replace(let id) = decision {
+            guard let prior = book(id) else { throw ImportError.replacementUnavailable }
+            guard prior.format == source.format, (prior.sourceDigest ?? prior.id) == source.digest else {
+                throw ImportError.replacementSourceMismatch
+            }
+            existingURL = documentURL(id)
+        }
         else { existingURL = nil }
         let encoded = try await prepareImportWork {
             if let existingURL {
@@ -376,6 +391,9 @@ final class Library: ObservableObject {
             imported.id = UUID().uuidString
         case .replace(let id):
             guard let existing = book(id) else { throw ImportError.replacementUnavailable }
+            guard existing.format == source.format, (existing.sourceDigest ?? existing.id) == source.digest else {
+                throw ImportError.replacementSourceMismatch
+            }
             imported = existing
         }
         let directory = originals.appendingPathComponent(imported.id, isDirectory: true)

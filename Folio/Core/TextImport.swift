@@ -44,46 +44,68 @@ enum TextImport {
         let source = text as NSString
         guard source.length > 0 else { throw ImportError.empty }
         let matcher = rule == .custom ? try CustomChapterRule(pattern) : nil
-        var candidates: [ChapterCandidate] = []
+        var candidates: [Chapter] = []
+        var report = ChapterReport()
         if rule != .none {
-            var cursor = 0
+            let infer = !markdown && rule == .automatic
+            var pending: [TXTDirectory.Hit] = []
+            var cursor = 0, row = 0
+            var contentsRow: Int?
             while cursor < source.length {
                 try Task.checkCancellation()
-                var end = 0
-                var contentsEnd = 0
+                var end = 0, contentsEnd = 0
                 source.getLineStart(nil, end: &end, contentsEnd: &contentsEnd,
                                     for: NSRange(location: cursor, length: 0))
-                if contentsEnd > cursor, contentsEnd - cursor <= 160 {
+                if contentsEnd - cursor > 160 { row += 1 }
+                else if contentsEnd > cursor {
                     let line = source.substring(with: NSRange(location: cursor, length: contentsEnd - cursor))
-                    let head: (String, String)?
-                    if let matcher { head = try matcher.heading(line) }
-                    else { head = heading(line, markdown: markdown, numberedOnly: rule == .numbered) }
-                    if let head {
-                        guard candidates.count < 50_000 else { throw ImportError.tooManyChapters }
-                        let chapter = Chapter(start: cursor, bodyStart: end, number: head.0,
-                                              title: head.1, opensPage: true)
-                        candidates.append(ChapterCandidate(chapter: chapter, isVolume: isVolume(head.0)))
+                    if !line.trimmingCharacters(in: trim).isEmpty {
+                        row += 1
+                        if infer {
+                            if contentsRow == nil, row <= 80, line.utf16.count <= 32,
+                               TXTDirectory.isContentsLabel(line) { contentsRow = row }
+                            if TXTDirectory.mayStart(line) {
+                                if TXTDirectory.isPageLine(line) { report.contentsEntries += 1 }
+                                else { pending += TXTDirectory.hits(line, start: cursor, end: end, row: row) }
+                            }
+                        } else {
+                            let head: (String, String)?
+                            if let matcher { head = try matcher.heading(line) }
+                            else { head = heading(line, markdown: markdown, numberedOnly: rule == .numbered) }
+                            if let head {
+                                candidates.append(Chapter(start: cursor, bodyStart: end, number: head.0,
+                                                          title: head.1, opensPage: true))
+                            }
+                        }
+                        guard max(candidates.count, pending.count) <= 50_000 else { throw ImportError.tooManyChapters }
                     }
                 }
                 cursor = end
             }
+            if infer { candidates = try TXTDirectory.resolve(pending, contentsRow: contentsRow, lastRow: row, report: &report) }
         }
         var headings: [Chapter] = []
-        var report = ChapterReport()
         for (index, item) in candidates.enumerated() {
             try Task.checkCancellation()
-            let next = index + 1 < candidates.count ? candidates[index + 1].chapter.start : source.length
-            var chapter = item.chapter
+            let next = index + 1 < candidates.count ? candidates[index + 1].start : source.length
+            var chapter = item
             while chapter.bodyStart < next && isSpace(source.character(at: chapter.bodyStart)) {
                 chapter.bodyStart += 1
             }
-            if chapter.bodyStart < next || (item.isVolume && index + 1 < candidates.count) {
+            if chapter.bodyStart < next || (isVolume(item.number) && index + 1 < candidates.count) {
                 headings.append(chapter)
             } else {
                 report.emptyHeadings += 1
             }
         }
         report.inspect(headings)
+        if rule != .none, !markdown {
+            for (i, item) in headings.enumerated() {
+                let end = i + 1 < headings.count ? headings[i + 1].start : source.length
+                if end - item.bodyStart > 48_000 { report.longBlocks += 1 }
+            }
+            if headings.isEmpty, source.length >= 8_000 { report.noHeadingsInLongText = true }
+        }
         if let first = headings.first, first.start > 0 {
             headings.insert(Chapter(start: 0, bodyStart: 0, number: "", title: "引言", opensPage: false), at: 0)
         }
@@ -93,15 +115,10 @@ enum TextImport {
         return ChapterScan(chapters: addContinuations(headings, in: source), report: report)
     }
 
-    private struct ChapterCandidate {
-        let chapter: Chapter
-        let isVolume: Bool
-    }
-
     static func isVolume(_ number: String) -> Bool {
         guard let first = number.first, let last = number.last else { return false }
         return ("第上中下".contains(first) && "卷部篇".contains(last)) ||
-            "卷部篇".contains(first) || number.lowercased().hasPrefix("volume")
+            "卷部篇".contains(first) || ["volume", "book", "part"].contains(String(number.lowercased().prefix { !$0.isWhitespace }))
     }
 
     private static let adLine = try! NSRegularExpression(
