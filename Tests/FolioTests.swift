@@ -537,9 +537,9 @@ final class FolioTests: XCTestCase {
         let book = try TextImport.read("# 序章\n\n**一张纸**。\n\n## 第1章 灯\n> 他说：[继续](https://example.com)。",
                                        markdown: true)
         XCTAssertEqual(book.chapters.map(\.number), ["序章", "第1章"])
-        XCTAssertTrue(book.text.contains("一张纸。"))
-        XCTAssertTrue(book.text.contains("他说：继续。"))
-        XCTAssertFalse(book.text.contains("https://"))
+        XCTAssertTrue(book.text.contains("**一张纸**。"))
+        XCTAssertTrue(book.text.contains("> 他说：[继续](https://example.com)。"))
+        XCTAssertEqual(book.markupSource, true)
     }
 
     func testEPUBDirectoryAndChineseText() throws {

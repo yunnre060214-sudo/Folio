@@ -53,6 +53,8 @@ struct Chapter: Codable, Identifiable, Hashable {
 struct BookDocument: Codable, Sendable {
     var text: String
     var chapters: [Chapter]
+    /// New imports record whether canonical source is eligible for formatted reading. Missing in older libraries.
+    var markupSource: Bool? = nil
 
     func validate(in source: NSString) throws {
         guard source.length > 0, chapters.first?.start == 0 else { throw LibraryDataError.document }
@@ -171,6 +173,8 @@ struct Book: Identifiable, Codable, Equatable {
 
     // Missing in older libraries: the import-time date was never proof of opening.
     var readerOpened: Bool? = false
+    /// Per-edition presentation preference, never a conversion of the underlying document.
+    var formattedReading: Bool? = nil
 
     var progress: Double {
         min(1, Double(max(position, 0)) / Double(max(length - 1, 1)))
@@ -260,8 +264,14 @@ struct ReadingContent: @unchecked Sendable {
     let document: BookDocument
     let source: NSString
 
+    let markupDetected: Bool
+    let markupCarry: [Int:String]
+
     init(_ document: BookDocument) {
         self.document = document
-        source = document.text as NSString
+        let text = document.text as NSString
+        source = text
+        markupDetected = document.markupSource ?? MarkdownSignals.detect(text)
+        markupCarry = markupDetected ? MarkdownSignals.carry(for: document, source: text) : [:]
     }
 }

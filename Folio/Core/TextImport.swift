@@ -14,10 +14,6 @@ enum TextImport {
         pattern: "^(终章|終章|楔子|序章|序言|序幕|引子|前言|尾声|尾聲|后记|後記|结语|結語|附录|附錄|番外(?:篇|章|[ \\t　]*[\(numerals)]+)?)(.*)$"
     )
     private static let markdownHeading = try! NSRegularExpression(pattern: #"^#{1,6}[ \t]+(.+?)[ \t#]*$"#)
-    private static let separator = try! NSRegularExpression(pattern: #"^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$"#)
-    private static let listMarker = try! NSRegularExpression(pattern: #"^(?:[ \t]*>[ \t]?|[ \t]*[-+*][ \t]+)"#)
-    private static let markdownLink = try! NSRegularExpression(pattern: #"!?(?:\[([^\]\n]+)\])\([^\n)]*\)"#)
-    private static let markdownInline = try! NSRegularExpression(pattern: #"(\*\*|__|\*|_|\x60)([^\n]+?)\1"#)
     private static let bodyPunctuation = CharacterSet(charactersIn: "。！？!?；;“”「」﹁﹂")
     private static let wrap = CharacterSet(charactersIn: "【】[]［］《》〈〉")
     private static let softLimit = 24_000
@@ -30,11 +26,14 @@ enum TextImport {
                         pattern: String = "", filterAds: Bool = false) throws -> TextImportPreview {
         var text = input.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: trim)
-        if markdown { text = cleanMarkdown(text) }
+
+        if !markdown { text = text.trimmingCharacters(in: trim) }
+        else if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+        guard text.rangeOfCharacter(from: trim.inverted) != nil else { throw ImportError.empty }
         let removed = filterAds && !markdown ? try removeAdvertisementLines(from: &text) : 0
         let scan = try scanChapters(in: text, markdown: markdown, rule: rule, pattern: pattern)
-        return TextImportPreview(document: BookDocument(text: text, chapters: scan.chapters),
+        return TextImportPreview(document: BookDocument(text: text, chapters: scan.chapters,
+                                                        markupSource: markdown || MarkdownSignals.detect(text as NSString)),
                                  scan: scan, removedAds: removed)
     }
 
@@ -51,11 +50,18 @@ enum TextImport {
             var pending: [TXTDirectory.Hit] = []
             var cursor = 0, row = 0
             var contentsRow: Int?
+            var protectedBlock = MarkdownSignals.BlockState()
             while cursor < source.length {
                 try Task.checkCancellation()
                 var end = 0, contentsEnd = 0
                 source.getLineStart(nil, end: &end, contentsEnd: &contentsEnd,
                                     for: NSRange(location: cursor, length: 0))
+                if rule == .automatic || markdown {
+                    let head = source.substring(with: NSRange(location: cursor, length: min(contentsEnd - cursor, 1024)))
+                    if protectedBlock.consume(head as NSString) { row += 1; cursor = end; continue }
+                    // Lower Markdown levels stay inside the current section with their own heading style.
+                    if markdown, head.hasPrefix("###") { row += 1; cursor = end; continue }
+                }
                 if contentsEnd - cursor > 160 { row += 1 }
                 else if contentsEnd > cursor {
                     let line = source.substring(with: NSRange(location: cursor, length: contentsEnd - cursor))
@@ -242,31 +248,6 @@ enum TextImport {
 
     private static func match(_ regex: NSRegularExpression, _ value: String) -> NSTextCheckingResult? {
         regex.firstMatch(in: value, range: NSRange(location: 0, length: (value as NSString).length))
-    }
-
-    private static func cleanMarkdown(_ value: String) -> String {
-        func replacing(_ expression: NSRegularExpression, in value: String, with template: String) -> String {
-            expression.stringByReplacingMatches(in: value, range: NSRange(location: 0, length: (value as NSString).length),
-                                                withTemplate: template)
-        }
-        var fenced = false
-        var output: [String] = []
-        for raw in value.components(separatedBy: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("```") || line.hasPrefix("~~~") {
-                fenced.toggle()
-                output.append("")
-            } else if fenced {
-                output.append(raw.hasPrefix("#") ? "　" + raw : raw)
-            } else if match(separator, raw) != nil {
-                output.append("")
-            } else {
-                let withoutMarkers = replacing(listMarker, in: raw, with: "")
-                let links = replacing(markdownLink, in: withoutMarkers, with: "$1")
-                output.append(replacing(markdownInline, in: links, with: "$2"))
-            }
-        }
-        return output.joined(separator: "\n").trimmingCharacters(in: trim)
     }
 
     private static func isSpace(_ value: unichar) -> Bool {
