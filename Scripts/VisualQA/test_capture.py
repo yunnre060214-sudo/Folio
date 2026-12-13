@@ -1,0 +1,116 @@
+"""Host-side checks of evidence bookkeeping; no simulated artwork is produced."""
+
+import json
+from pathlib import Path
+import re
+import struct
+from tempfile import TemporaryDirectory
+import unittest
+import zlib
+
+from capture import HERE, ROOT, NAME_PREFIX, export_screenshots, pixel_size, select_devices
+
+
+def png(width, height):
+    # Small synthetic inputs only to validate the PNG/index parser.
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(height * (width + 1))))
+            + chunk(b"IEND", b""))
+
+
+class EvidenceTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.raw = self.directory / "attachments"
+        self.raw.mkdir()
+        self.out = self.directory / "screenshots"
+
+    def attachment(self, name, filename="uuid.png", width=3, height=4, failed=False):
+        if Path(filename).name == filename:
+            (self.raw / filename).write_bytes(png(width, height))
+        return {
+            "suggestedHumanReadableName": name,
+            "exportedFileName": filename,
+            "isAssociatedWithFailure": failed,
+        }
+
+    def manifest(self, *attachments):
+        (self.raw / "manifest.json").write_text(json.dumps([{
+            "testIdentifier": "FolioVisualBaselineTests/testShelfLayoutsAndSearch()",
+            "attachments": attachments,
+        }]), encoding="utf-8")
+
+    def test_all_swift_names_are_registered_exactly_once(self):
+        swift = (ROOT / "UITests" / "FolioVisualBaselineTests.swift").read_text(encoding="utf-8")
+        names = re.findall(r'capture\("([a-z0-9-]+)"\)', swift)
+        registered = json.loads((HERE / "states.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(names), len(set(names)))
+        self.assertCountEqual(names, registered.keys())
+
+    def test_index_uses_unchanged_png_name_and_dimensions(self):
+        self.manifest(self.attachment(f"{NAME_PREFIX}first_0.png"),
+                      self.attachment("Automatic Screenshot.png", "auto.png"),
+                      self.attachment(f"{NAME_PREFIX}ignored.png", "failed.png", failed=True))
+        result, = export_screenshots(self.raw, self.out, {"first": "第一张"})
+        self.assertEqual(result["file"], "screenshots/first.png")
+        self.assertEqual(result["figma_comparison"], "not_performed")
+        self.assertEqual(result["description"], "第一张")
+        self.assertEqual((result["width"], result["height"]), (3, 4))
+        self.assertRegex(result["sha256"], "^[a-f0-9]{64}$")
+        self.assertEqual((self.out / "first.png").read_bytes(), (self.raw / "uuid.png").read_bytes())
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["first.png"])
+
+    def test_missing_named_capture_fails_before_copy(self):
+        self.manifest(self.attachment(f"{NAME_PREFIX}first.png"))
+        with self.assertRaisesRegex(ValueError, "Missing screenshot states: second"):
+            export_screenshots(self.raw, self.out, {"first": "", "second": ""})
+        self.assertFalse(self.out.exists())
+
+    def test_duplicate_named_capture_fails_before_copy(self):
+        self.manifest(self.attachment(f"{NAME_PREFIX}first_0.png"),
+                      self.attachment(f"{NAME_PREFIX}first_1.png", "second.png"))
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            export_screenshots(self.raw, self.out, {"first": ""})
+        self.assertFalse(self.out.exists())
+
+    def test_unregistered_named_capture_fails_before_copy(self):
+        self.manifest(self.attachment(f"{NAME_PREFIX}first.png"))
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            export_screenshots(self.raw, self.out, {"second": ""})
+        self.assertFalse(self.out.exists())
+
+    def test_mismatched_dimensions_fail_before_copy(self):
+        self.manifest(self.attachment(f"{NAME_PREFIX}first.png"),
+                      self.attachment(f"{NAME_PREFIX}second.png", "second.png", width=2))
+        with self.assertRaisesRegex(ValueError, "Mixed dimensions"):
+            export_screenshots(self.raw, self.out, {"first": "", "second": ""})
+        self.assertFalse(self.out.exists())
+
+    def test_outside_attachment_path_is_rejected(self):
+        self.manifest(self.attachment(f"{NAME_PREFIX}first.png", "../outside.png"))
+        with self.assertRaisesRegex(ValueError, "Invalid exported attachment"):
+            export_screenshots(self.raw, self.out, {"first": ""})
+
+    def test_partial_png_is_rejected(self):
+        self.assertEqual(pixel_size(png(3, 4)), (3, 4))
+        with self.assertRaisesRegex(ValueError, "complete PNG"):
+            pixel_size(png(3, 4)[:-1])
+
+    def test_duplicate_or_ambiguous_device_selectors_are_rejected(self):
+        devices = [{"name": "iPhone 17", "udid": "one"}, {"name": "iPhone 17", "udid": "two"}]
+        self.assertEqual(select_devices(devices, ["one"]), devices[:1])
+        with self.assertRaisesRegex(ValueError, "Expected one"):
+            select_devices(devices, ["iPhone 17"])
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            select_devices(devices, ["one", "one"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,92 @@
+name: Folio visual review
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/folio-v3-native]
+    paths:
+      - "Folio/**"
+      - "Tests/**"
+      - "UITests/**"
+      - "Scripts/VisualQA/**"
+      - "project.yml"
+      - ".github/workflows/visual-review.yml"
+permissions:
+  contents: read
+concurrency:
+  group: folio-visual-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  capture:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Select an installed release of Xcode and an iPhone
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+          export DEVELOPER_DIR="$(python3 - <<'PY'
+          from pathlib import Path
+          import re
+          releases = [(tuple(map(int,m[1].split('.'))), p) for p in Path('/Applications').glob('Xcode_*.app')
+                      if (m := re.fullmatch(r'Xcode_(\d+(?:\.\d+)*)\.app', p.name))]
+          print(max(releases)[1] / 'Contents/Developer')
+          PY
+          )"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          python3 Scripts/VisualQA/capture.py --list-devices
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'Scripts/VisualQA')
+          from capture import available_phones
+          phones = available_phones()
+          def order(phone):
+              return (phone['name'] == 'iPhone 17', tuple(map(int, phone['runtime'].split('iOS-')[-1].split('-'))), phone['name'])
+          phone = max(phones, key=order)
+          print('Selected', phone['name'], phone['runtime'])
+          with open(os.environ['GITHUB_ENV'], 'a') as file:
+              print('PHONE_ID=' + phone['udid'], file=file)
+          PY
+      - name: Test evidence export and v2.9 compatibility
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s Scripts/VisualQA -v
+          xcodegen generate
+          mkdir -p build
+          xcrun simctl bootstatus "$PHONE_ID" -b
+          xcodebuild test -project Folio.xcodeproj -scheme Folio \
+            -configuration Debug -destination "id=$PHONE_ID" -destination-timeout 120 \
+            -derivedDataPath "$PWD/build/visual-qa" -resultBundlePath "$PWD/build/compatibility.xcresult" \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES \
+            -only-testing:FolioTests/FolioV29CompatibilityTests CODE_SIGNING_ALLOWED=NO | tee build/compatibility.log
+          xcrun simctl shutdown "$PHONE_ID"
+      - name: Capture real iPhone simulator states
+        run: |
+          python3 Scripts/VisualQA/capture.py --device "$PHONE_ID" --appearance light --output build/visual-evidence
+      - name: Retain captures, indexes and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: folio-visual-${{ github.sha }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            build/compatibility.log
+            build/visual-evidence/**/screenshots/*.png
+            build/visual-evidence/**/index.json
+            build/visual-evidence/**/xcodebuild.log
+            build/visual-evidence/**/raw-attachments/manifest.json
+      - name: Retain raw diagnostics after failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: folio-xcresult-${{ github.sha }}
+          retention-days: 3
+          if-no-files-found: ignore
+          path: |
+            build/compatibility.xcresult
+            build/visual-evidence/**/Folio.xcresult
