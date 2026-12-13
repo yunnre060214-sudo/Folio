@@ -572,7 +572,16 @@ final class FolioVisualReviewTests: XCTestCase {
         case "L4": requireLabel("删除这条笔记", in: app)
         case "L5": requireLabel("跨页摘录", in: app); requireLabel("写笔记", in: app)
         case "L6": requireID("chapter.pattern", in: app)
-        case "M1": requireLabel("段落间距", in: app); requireLabel("显示原文", in: app)
+        case "M1":
+            requireLabel("段落间距", in: app)
+            let help = app.staticTexts["rich.gestures"]
+            let source = app.buttons["显示原文"]
+            XCTAssertTrue(help.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertTrue(help.label.contains("公式可单独横向滑动"))
+            XCTAssertGreaterThan(help.frame.height, 26, "Do not truncate the two-line reading instructions.")
+            XCTAssertTrue(source.isHittable, app.debugDescription)
+            XCTAssertLessThanOrEqual(help.frame.maxY, source.frame.minY + 0.5)
+            XCTAssertLessThanOrEqual(source.frame.maxY, app.frame.maxY + 0.5)
         case "M2": requireLabel("收起段间单空行", in: app)
         case "M3": requireLabel("已添加本页书签", in: app)
         case "M4": requireLabel("没有匹配的章节", in: app)

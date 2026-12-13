@@ -78,12 +78,13 @@ struct ReaderInlineTray<Content: View>: View {
                     .accessibilityLabel(closeLabel ?? closeTitle)
             }
             .padding(.top, 5)
-            if typeSize.isAccessibilitySize {
+            if fill || typeSize.isAccessibilitySize {
+                // A fixed-height tray must never compress multi-line guidance.
+                // Large fonts and extra notices can always scroll below the title.
                 ScrollView { content }.scrollBounceBehavior(.basedOnSize)
             } else {
                 content
             }
-            if fill { Spacer(minLength: 0) }
         }
         .padding(.horizontal, FolioDesign.inset)
         .padding(.bottom, 12)

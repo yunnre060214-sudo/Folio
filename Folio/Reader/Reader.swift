@@ -246,6 +246,14 @@ struct Reader: View {
         readerInterventions
         .task(id: currentPage?.id ?? (richTotal > 0 ? -2 : (formatted ? -3 : -1))) {
             #if DEBUG && targetEnvironment(simulator)
+            // Trigger the delayed navigation only after the initially visible
+            // chapter has settled. The compact status bar can still be hiding
+            // when the first TextKit result arrives; freezing that earlier
+            // viewport would capture a transition rather than the current page.
+            if FolioQA.isBoard("M6"), currentPage != nil {
+                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                guard !Task.isCancelled else { return }
+            }
             applyReviewRouteIfReady()
             #endif
         }
@@ -2106,10 +2114,11 @@ struct Reader: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottom) {
                 if richType {
-                    richTypography
-                        .frame(height: ReaderTypographySheetSizing.contentHeight(
-                            availableHeight: proxy.size.height, topInset: proxy.safeAreaInsets.top,
-                            bottomInset: proxy.safeAreaInsets.bottom, accessibility: typeSize.isAccessibilitySize))
+                    let trayHeight = ReaderTypographySheetSizing.contentHeight(
+                        availableHeight: proxy.size.height, topInset: proxy.safeAreaInsets.top,
+                        bottomInset: proxy.safeAreaInsets.bottom, accessibility: typeSize.isAccessibilitySize)
+                    richTypography(height: trayHeight)
+                        .frame(height: trayHeight)
                         .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
                 } else if !richMenu && richLink == nil && !richFailed, let notice = bookmarkNotice {
                     bookmarkFeedback(notice).padding(.bottom, 58)
@@ -2338,28 +2347,37 @@ struct Reader: View {
         case .failed: richFailed=true
         }
     }
-    private var richTypography: some View {
-        ReaderInlineTray(title: "排版阅读", closeTitle: "完成", closeLabel: nil, close: { richType = false }, fill: true) {
-            VStack(spacing: 12) {
+
+    private func richTypography(height: CGFloat) -> some View {
+        // Compress spacing, not targets or instructions, on short displays.
+        // The live preview keeps its 40% tray even on an iPhone SE.
+        let compact = height < 300 && !typeSize.isAccessibilitySize
+        return ReaderInlineTray(title: "排版阅读", closeTitle: "完成", closeLabel: nil, close: { richType = false }, fill: true) {
+            VStack(spacing: compact ? 3 : 12) {
                 richSlider("字号", keyPath: \.size, range: ReadingSettings.sizeRange,
                            step: ReadingSettings.sizeStep)
                 richSlider("段落间距", keyPath: \.paragraphSpacing, range: ReadingSettings.paragraphSpacingRange,
                            step: ReadingSettings.paragraphSpacingStep)
                 Text("上下滑动连续阅读，左右滑动或轻点页脚翻页。宽表格、代码和公式可单独横向滑动。")
                     .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                    .lineSpacing(compact ? 0 : 4)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("rich.gestures")
                 if book.format == .md && document.markupSource == nil {
                     Text("旧版导入时已简化部分格式。要恢复原件的排版，请重新导入并选择保留两本；旧书的批注会留在原版。")
                         .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Button("显示原文") { setFormatted(false) }
                     .font(.folio(15, .semibold))
                     .foregroundStyle(FolioColors.accent)
                     .frame(minHeight: 44)
+                    .padding(.horizontal, 15)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.top, 12)
+            .padding(.top, compact ? 1 : 18)
         }
         .accessibilityIdentifier(FolioQA.isBoard("M1") ? "review.M1" : "rich.typography")
     }
@@ -2373,7 +2391,7 @@ struct Reader: View {
         })
         let label = value.wrappedValue.formatted(.number.precision(.fractionLength(0...2))) + " pt"
         return HStack(spacing: 12) {
-            Text(title).font(.folio(15)).frame(minWidth: 74, alignment: .leading)
+            Text(title).font(.folio(15)).frame(minWidth: 80, alignment: .leading)
             SettingsMetricSlider(title: title, value: value, bounds: range, step: step,
                                  valueDescription: label, commit: {})
             Text(label).font(.folioNumber(14, .medium)).foregroundStyle(FolioColors.accent)
