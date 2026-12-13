@@ -14,9 +14,22 @@ import Foundation
         let defaults = UserDefaults(suiteName: "Folio-UIShelf-" + (sessionID ?? UUID()).uuidString)!
         if ProcessInfo.processInfo.arguments.contains("-folio-test-shelf-covers") {
             defaults.set("covers", forKey: "folio.shelf.layout")
+        } else if ProcessInfo.processInfo.arguments.contains("-folio-test-shelf-list") {
+            defaults.set("list", forKey: "folio.shelf.layout")
+        }
+        if let board = FolioQA.board {
+            defaults.set(board == "B1" ? "list" : "covers", forKey: "folio.shelf.layout")
+            defaults.set(true, forKey: "folio.pageTurnHaptics")
+            if let id = FolioReviewFixtures.openBookID(for: board) {
+                defaults.set(id, forKey: "folio.activeBook")
+            }
         }
         return defaults
     }()
+
+    static func reviewImportFiles(board: String) throws -> [URL] {
+        try FolioReviewFixtures.importSamples(for: board)
+    }
 
     static func importSamples() throws -> [URL] {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -42,6 +55,10 @@ import Foundation
             .appendingPathComponent("Folio-UI-" + (sessionID ?? UUID()).uuidString, isDirectory: true)
         if sessionID != nil, FileManager.default.fileExists(atPath: root.appendingPathComponent("library.json").path) {
             return Library(root: root)
+        }
+        if let board = FolioQA.board {
+            do { return try FolioReviewFixtures.make(in: root, board: board) }
+            catch { preconditionFailure("Unable to construct Folio visual-review fixture: \(error)") }
         }
         let document: BookDocument
         let position: Int

@@ -7,8 +7,8 @@ final class AppearanceTests: XCTestCase {
         XCTAssertEqual(AppearanceSettings.Interface.system.interfaceStyle, .unspecified)
         XCTAssertEqual(AppearanceSettings.Interface.light.interfaceStyle, .light)
         XCTAssertEqual(AppearanceSettings.Interface.dark.interfaceStyle, .dark)
-        XCTAssertEqual(AppearanceSettings.Reading.appearance.paper(for: .light), .white)
-        XCTAssertEqual(AppearanceSettings.Reading.appearance.paper(for: .dark), .dark)
+        XCTAssertEqual(AppearanceSettings.Reading.appearance.paper(for: .light), .folioDay)
+        XCTAssertEqual(AppearanceSettings.Reading.appearance.paper(for: .dark), .folioNight)
         XCTAssertEqual(AppearanceSettings.Reading.white.paper(for: .dark), .white)
         XCTAssertEqual(AppearanceSettings.Reading.night.paper(for: .light), .dark)
     }

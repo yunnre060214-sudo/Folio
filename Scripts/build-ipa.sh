@@ -29,6 +29,7 @@ xcodebuild -version
 version=$(tr -d '[:space:]' < VERSION)
 build_number=${GITHUB_RUN_NUMBER:-1}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build_number" =~ ^[0-9]+$ ]]
+python3 -B Scripts/design_fonts.py
 xcodegen generate
 if [[ "${1:-}" != --package-only && ( "${GITHUB_ACTIONS:-}" == true || "${1:-}" == --test || "${1:-}" == --test-only ) ]]; then
     simulator=$(xcrun simctl list devices available -j | python3 -c '
@@ -51,7 +52,9 @@ print(max(candidates)[-1])
     xcodebuild -project Folio.xcodeproj -scheme Folio \
         -destination "id=$simulator" -destination-timeout 120 \
         -derivedDataPath "$PWD/build/simulator" \
-        -parallel-testing-enabled NO -test-timeouts-enabled YES CODE_SIGNING_ALLOWED=NO test
+        -parallel-testing-enabled NO -test-timeouts-enabled YES \
+        -skip-testing:FolioUITests/FolioVisualBaselineTests -skip-testing:FolioUITests/FolioVisualReviewTests \
+        CODE_SIGNING_ALLOWED=NO test
 fi
 
 # Simulator-only PR checks must never package or publish a release.

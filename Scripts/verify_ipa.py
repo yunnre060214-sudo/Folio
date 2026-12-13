@@ -3,6 +3,9 @@ import plistlib
 import struct
 import sys
 import zipfile
+from hashlib import sha256
+
+from design_fonts import ASSETS
 
 
 def require(condition, message):
@@ -27,12 +30,22 @@ with zipfile.ZipFile(ipa) as archive:
             "App and published release notes must come from the same file")
     require(notes.decode("utf-8").splitlines()[0] == f"## Folio {version}", "Release notes version does not match")
 
-    require(not any(path.startswith(base) and path.lower().endswith((".ttf", ".otf", ".ttc"))
-                    for path in archive.namelist()), "Reader fonts must be imported locally, not bundled in the IPA")
+    allowed = {name for name in ASSETS if name.endswith(".ttf")}
+    packaged = {name[len(base):] for name in archive.namelist()
+                if name.startswith(base) and name.lower().endswith((".ttf", ".otf", ".ttc", ".otc"))}
+    require(allowed == packaged, "Unexpected, missing, commercial or test font in IPA")
+    require(set(info["UIAppFonts"]) == allowed, "Mismatch in registered UI fonts")
+    for asset, digest in ASSETS.items():
+        require(sha256(archive.read(base + asset)).hexdigest() == digest, "Typeface or license changed: " + asset)
+    require(not any("FolioQATest" in name or "FolioReviewFixtures" in name for name in archive.namelist()),
+            "Simulator fixtures must never be packaged")
     for asset in ("FolioMarkup.html", "MarkupNotices.txt"):
         source = Path(__file__).resolve().parents[1] / "Folio/Reader/Rich" / asset
         require(archive.read(base + asset) == source.read_bytes(), "Offline Markdown resource missing or stale: " + asset)
     executable = archive.read(base + info["CFBundleExecutable"])
+    for marker in (b"folio-review-seawind", b"folio-review-math", b"-folio-review-board",
+                   b"FOLIO_QA_FACE", b"-folio-test-session"):
+        require(marker not in executable, "The release binary contains a simulator-only route or fixture")
     magic, cpu, _, file_type, commands, _, _, _ = struct.unpack_from("<8I", executable)
     require(magic == 0xFEEDFACF and cpu == 0x0100000C and file_type == 2, "Expected an arm64 Mach-O executable")
     offset = 32

@@ -5,6 +5,9 @@ import UIKit
 struct ReadingSettings: Codable, Hashable, Sendable {
     static let systemFontName = ".system"
     static let systemFontLabel = "系统默认"
+    static let systemSerifFontName = ".system.serif"
+    static let systemSerifFontLabel = "系统宋体"
+    static let systemSansFontLabel = "系统黑体"
     static let sizeRange = 14.0...34.0
     static let sizeStep = 0.5
 
@@ -36,6 +39,9 @@ struct ReadingSettings: Codable, Hashable, Sendable {
     }
 
     enum Paper: String, Codable, CaseIterable {
+        // The two following-appearance papers are distinct from fixed white / pure black.
+        case folioDay = "书页·昼"
+        case folioNight = "书页·夜"
         case white = "白纸"
         case cream = "米黄纸"
         case sage = "雾绿纸"
@@ -48,18 +54,24 @@ struct ReadingSettings: Codable, Hashable, Sendable {
             self = Self(rawValue: value) ?? .white
         }
 
+        var isDark: Bool { self == .dark || self == .folioNight }
+
         var background: UIColor {
             switch self {
+            case .folioDay: return FolioPalette.ui(FolioPalette.paper)
+            case .folioNight: return FolioPalette.ui(FolioPalette.night)
             case .white: return .white
-            case .cream: return Self.rgb(246, 237, 218)
-            case .sage: return Self.rgb(229, 239, 231)
-            case .mist: return Self.rgb(229, 238, 248)
+            case .cream: return FolioPalette.ui(FolioPalette.sand)
+            case .sage: return FolioPalette.ui(FolioPalette.leaf)
+            case .mist: return FolioPalette.ui(FolioPalette.blue)
             case .dark: return .black
             }
         }
 
         var ink: UIColor {
             switch self {
+            case .folioDay: return FolioPalette.ui(FolioPalette.ink)
+            case .folioNight: return FolioPalette.ui(FolioPalette.nightInk)
             case .white: return .black
             case .cream: return Self.rgb(40, 35, 24)
             case .sage: return Self.rgb(25, 40, 32)
@@ -72,6 +84,8 @@ struct ReadingSettings: Codable, Hashable, Sendable {
         func secondaryInk(increasedContrast: Bool) -> UIColor {
             if increasedContrast { return ink }
             switch self {
+            case .folioDay: return FolioPalette.ui(FolioPalette.sub)
+            case .folioNight: return FolioPalette.ui(FolioPalette.nightSub)
             case .white: return Self.rgb(86, 89, 94)
             case .cream: return Self.rgb(95, 81, 58)
             case .sage: return Self.rgb(68, 87, 75)
@@ -82,6 +96,8 @@ struct ReadingSettings: Codable, Hashable, Sendable {
 
         var selection: UIColor {
             switch self {
+            case .folioDay: return FolioPalette.ui(FolioPalette.highlight)
+            case .folioNight: return FolioPalette.ui(0x4A4330)
             case .white: return UIColor(white: 0.87, alpha: 1)
             case .cream: return Self.rgb(235, 215, 170)
             case .sage: return Self.rgb(201, 225, 210)
@@ -94,7 +110,9 @@ struct ReadingSettings: Codable, Hashable, Sendable {
             UIColor(red: red / 255, green: green / 255, blue: blue / 255, alpha: 1)
         }
         var searchHighlight: UIColor {
-            self == .dark ? UIColor(red: 0.12, green: 0.28, blue: 0.51, alpha: 1)
+            if self == .folioDay { return FolioPalette.ui(FolioPalette.highlight) }
+            if self == .folioNight { return FolioPalette.ui(0x404B36) }
+            return self == .dark ? UIColor(red: 0.12, green: 0.28, blue: 0.51, alpha: 1)
                 : UIColor(red: 0.76, green: 0.87, blue: 1, alpha: 1)
         }
     }
@@ -125,7 +143,21 @@ struct ReadingSettings: Codable, Hashable, Sendable {
         set { rightMarginOverride = newValue }
     }
 
-    var usesSystemTypeface: Bool { fontName == Self.systemFontName }
+    var usesSystemTypeface: Bool {
+        fontName == Self.systemFontName || fontName == Self.systemSerifFontName
+    }
+
+    /// Use the book design on first install and explicit reset only. Older settings,
+    /// including the .system sentinel and a missing v2 preferences file, stay intact.
+    static var factory: Self {
+        var style = Self()
+        style.fontName = systemSerifFontName
+        style.size = 19
+        style.lineSpacing = max(0, 34 - style.font(size: 19).lineHeight)
+        style.paragraphSpacing = 15
+        style.margin = 25
+        return style
+    }
 
     var letterSpacing: Double {
         get { tracking ?? 0 }
@@ -135,6 +167,10 @@ struct ReadingSettings: Codable, Hashable, Sendable {
     func font(size: CGFloat, heading: Bool = false) -> UIFont {
         let body = bodyWeight ?? .standard
         let systemWeight: UIFont.Weight = heading ? .semibold : (body == .bold ? .bold : .regular)
+        if fontName == Self.systemSerifFontName {
+            let weight = heading || body == .bold ? 700 : (body == .regular ? 400 : 500)
+            return FolioTypeface.readingSerif(size: size, weight: weight)
+        }
         if !usesSystemTypeface, EditorialFaces.Role(rawValue: fontName) == nil, let custom = UIFont(name: fontName, size: size) { return custom }
         return UIFont.systemFont(ofSize: size, weight: systemWeight)
     }
@@ -216,12 +252,18 @@ final class Library: ObservableObject {
         docs = root.appendingPathComponent("Books", isDirectory: true)
         originals = root.appendingPathComponent("Originals", isDirectory: true)
         fontFolder = root.appendingPathComponent("Fonts", isDirectory: true)
+        let firstOpen = !files.fileExists(atPath: inventoryFile.path)
+            && !files.fileExists(atPath: recoveryFile.path) && !files.fileExists(atPath: docs.path)
         loadInventory()
         if let saved = try? Data(contentsOf: aliasesFile),
            let aliases = try? decoder.decode([String: String].self, from: saved) { fontAliases = aliases }
         let preferences = root.appendingPathComponent("reading.json")
         if let data = try? Data(contentsOf: preferences),
-           let stored = try? decoder.decode(ReadingSettings.self, from: data) { settings = stored }
+           let stored = try? decoder.decode(ReadingSettings.self, from: data) {
+            settings = stored
+        } else if firstOpen && canWriteInventory && !files.fileExists(atPath: preferences.path) {
+            set(.factory)
+        }
         loadAppearance(migrating: settings.paper)
         settings.paper = nil
         do {
@@ -619,7 +661,7 @@ final class Library: ObservableObject {
             if files.fileExists(atPath: appearanceFile.path) {
                 appearance = try decoder.decode(AppearanceSettings.self, from: Data(contentsOf: appearanceFile))
             } else {
-                if let paper { appearance.interface = paper == .dark ? .dark : .light }
+                if let paper { appearance.interface = paper.isDark ? .dark : .light }
                 try encoder.encode(appearance).write(to: appearanceFile, options: .atomic)
             }
         } catch {
@@ -690,7 +732,8 @@ final class Library: ObservableObject {
         if name.isEmpty || name == face.label { next[face.aliasKey] = nil }
         else {
             let same: (String) -> Bool = { name.localizedCaseInsensitiveCompare($0) == .orderedSame }
-            guard !same(ReadingSettings.systemFontLabel),
+            guard !same(ReadingSettings.systemFontLabel), !same(ReadingSettings.systemSerifFontLabel),
+                  !same(ReadingSettings.systemSansFontLabel),
                   !fonts.contains(where: { $0.name != face.name && same(displayName(for: $0)) }) else {
                 throw FontAliasError.duplicate
             }

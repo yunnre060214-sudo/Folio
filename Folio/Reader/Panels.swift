@@ -1,163 +1,8 @@
 import SwiftUI
-import UniformTypeIdentifiers
-
-struct SettingsPanel: View {
-    var fromReader = false
-    @EnvironmentObject private var library: Library
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: FolioDesign.panelSpacing) {
-                    ReadingNavigationControls()
-                    SettingsGroup(title: "阅读背景", detail: "只改变正文纸色，应用于所有书籍。选定纸色后，切换界面外观不会改变它。") {
-                        ReadingPaperPicker(selection: Binding(
-                            get: { library.appearance.reading },
-                            set: library.setReadingAppearance
-                        ))
-                    }
-                    SettingsGroup(title: "外观", detail: "改变书架和菜单的颜色。只有阅读背景选了「跟随外观」，纸色才会一起变化。") {
-                        SettingsChoice(title: "界面外观", values: AppearanceSettings.Interface.allCases, selection: Binding(
-                            get: { library.appearance.interface },
-                            set: library.setInterfaceAppearance
-                        ), label: \.title)
-                    }
-                    if !fromReader {
-                        SettingsGroup(title: "排版", detail: "使用独立排版的书不受影响。读书时可在正文底部的「排版」中边调整边预览。") {
-                            NavigationLink {
-                                DefaultTypographyPage(initial: library.settings)
-                            } label: {
-                                SettingsRowLabel(title: "通用排版", value: "\(library.settings.size.formatted()) pt",
-                                                 disclosure: "chevron.right")
-                            }
-                        }
-                        SettingsGroup(title: "关于") {
-                            NavigationLink {
-                                ReleaseInformation()
-                            } label: {
-                                SettingsRowLabel(title: "版本与更新",
-                                                 value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-                                                 disclosure: "chevron.right")
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, FolioDesign.inset)
-                .padding(.vertical, 16)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(FolioColors.ink)
-            .background(FolioColors.paper)
-            .folioPanelTitle(fromReader ? "阅读偏好" : "阅读设置")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-        }
-        .folioInterfaceAppearance(library.appearance.interface)
-    }
-}
-
-private struct ReadingPaperPicker: View {
-    @Binding var selection: AppearanceSettings.Reading
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2)
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
-            ForEach(AppearanceSettings.Reading.allCases) { option in
-                let paper = option.paper(for: colorScheme)
-                let selected = selection == option
-                Button {
-                    selection = option
-                } label: {
-                    HStack(spacing: 9) {
-                        Text("文")
-                            .font(.system(.caption, design: .serif, weight: .semibold))
-                            .foregroundStyle(Color(uiColor: paper.ink))
-                            .frame(width: 27, height: 27)
-                            .background(Color(uiColor: paper.background), in: RoundedRectangle(cornerRadius: 6))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 6)
-                                    .strokeBorder(Color(uiColor: paper.ink).opacity(0.24))
-                            }
-                            .accessibilityHidden(true)
-                        Text(option.title)
-                            .font(.footnote.weight(selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? FolioColors.ink : FolioColors.secondaryInk)
-                        Spacer(minLength: 0)
-                        if selected {
-                            Image(systemName: "checkmark")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(FolioColors.toggle)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
-                    .background(FolioColors.paper, in: RoundedRectangle(cornerRadius: 8))
-                    .contentShape(RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(option.title)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("reading-paper-\(option.rawValue)")
-            }
-        }
-        .padding(8)
-    }
-}
-
-private struct DefaultTypographyPage: View {
-    @EnvironmentObject private var library: Library
-    @Environment(\.scenePhase) private var phase
-    @State private var draft: ReadingSettings
-    @State private var importingFont = false
-    @State private var managingFonts = false
-    @State private var fontError: String?
-
-    init(initial: ReadingSettings) { _draft = State(initialValue: initial) }
-
-    var body: some View {
-        ReaderTypographyPanel(draft: $draft, fonts: library.fonts,
-                              importFont: { importingFont = true }, manageFonts: { managingFonts = true },
-                              commit: save)
-            .accessibilityHidden(managingFonts || importingFont)
-            .allowsHitTesting(!managingFonts && !importingFont)
-            .folioPanelTitle("通用排版")
-            .onDisappear(perform: save)
-            .onChange(of: phase) { _, state in if state != .active { save() } }
-            .onChange(of: library.fonts) { _, _ in draft = library.typographyWithAvailableFont(draft) }
-            .fileImporter(isPresented: $importingFont, allowedContentTypes: [
-                UTType(filenameExtension: "ttf") ?? .font, UTType(filenameExtension: "otf") ?? .font
-            ]) { result in
-                do {
-                    let face = try library.importFont(result.get())
-                    guard EditorialFaces.Role(rawValue: face.name) == nil else { return }
-                    draft.fontName = face.name
-                    save()
-                } catch {
-                    if (error as NSError).code != NSUserCancelledError { fontError = error.localizedDescription }
-                }
-            }
-            .alert("字体导入失败", isPresented: Binding(get: { fontError != nil },
-                                                      set: { if !$0 { fontError = nil } })) {
-                Button("好", role: .cancel) { fontError = nil }
-            } message: { Text(fontError ?? "") }
-            .sheet(isPresented: $managingFonts) {
-                NavigationStack {
-                    ImportedFontsPanel()
-                        .toolbar { ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { managingFonts = false }.accessibilityIdentifier("fonts.manage.done")
-                        } }
-                }
-                .folioOptionHost()
-            }
-    }
-
-    private func save() { library.set(draft) }
-}
+import UIKit
 
 struct DirectoryPanel: View {
+    var book: Book? = nil
     let chapters: [Chapter]
     let current: Int
     let revision: Int
@@ -166,20 +11,22 @@ struct DirectoryPanel: View {
     let editable: Bool
     let rescanText: String?
     let go: (Int) -> Void
-    let rename: (Int) -> Void
-    let merge: (Int) -> Void
     let update: ([Chapter]) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.folioOptions) private var options
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AccessibilityFocusState private var focusedChapter: Int?
-    @State private var editing = false
-    @State private var query = ""
+    @State private var query = DirectoryReviewInput.chapterTerm
+    @State private var renameIndex: Int?
+    @State private var mergeIndex: Int?
+    @State private var chapterTitle = ""
+    @State private var error: String?
     @State private var matches: [Int] = []
     @State private var completedSearch: SearchRequest?
     @State private var maintenance: Maintenance?
     @State private var locateRequest = 0
     @State private var fieldGeneration = 0
+    @State private var volumeHeading = "全部章节"
 
     private struct SearchRequest: Hashable {
         let term: String
@@ -193,6 +40,7 @@ struct DirectoryPanel: View {
 
     private enum Maintenance: String, Identifiable {
         case rescan, rename
+        static var initial: Self? { FolioQA.isBoard("E2", "E3", "L6") ? .rescan : (FolioQA.isBoard("E4") ? .rename : nil) }
         var id: Self { self }
     }
 
@@ -200,99 +48,198 @@ struct DirectoryPanel: View {
         let search = SearchRequest(term: query.trimmingCharacters(in: .whitespacesAndNewlines), revision: revision)
         let searching = !search.term.isEmpty
         let filtered = DirectoryIndices(chapters: chapters, matches: completedSearch == search ? matches : [])
-        NavigationStack {
-            VStack(spacing: 0) {
-                CommittedSearchField(prompt: "搜索章节", changed: { query = $0 })
-                    .id(fieldGeneration)
-                    .frame(height: 46)
-                    .padding(.horizontal, FolioDesign.inset - 8)
-                ZStack {
-                    // The canonical list stays mounted with its own native scroll position.
-                    // Filtering and the keyboard only affect the independent results list.
-                    ScrollViewReader { proxy in
-                        directoryList(DirectoryIndices(chapters: chapters, matches: nil))
-                            .task(id: DirectoryPosition(chapter: current, revision: revision)) {
-                                guard chapters.indices.contains(current) else { return }
-                                await Task.yield()
-                                guard !Task.isCancelled else { return }
-                                var transaction = Transaction()
-                                transaction.disablesAnimations = true
-                                withTransaction(transaction) { proxy.scrollTo(chapters[current].start, anchor: .center) }
-                            }
-                            .onChange(of: locateRequest) { _, _ in
-                                guard !searching, chapters.indices.contains(current) else { return }
-                                withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) {
-                                    proxy.scrollTo(chapters[current].start, anchor: .center)
-                                }
-                                focusedChapter = current
-                            }
-                    }
-                    .opacity(searching ? 0 : 1)
-                    .accessibilityHidden(searching)
-                    .allowsHitTesting(!searching)
-
-                    if searching {
-                        directoryList(filtered).overlay {
-                            if filtered.isEmpty {
-                                if completedSearch == search {
-                                    PaperPanelStatus(title: "没有匹配的章节", detail: "缩短关键词，或清空搜索以查看全部目录。")
-                                } else { ProgressView().accessibilityLabel("正在查找章节") }
-                            }
-                        }
-                    }
-                }
-                .task(id: search) {
-                    guard searching else { return }
-                    let titles = chapters
-                    let worker = Task.detached(priority: .userInitiated) {
-                        Chapter.matchingIndices(in: titles, query: search.term)
-                    }
-                    let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-                    guard !Task.isCancelled else { return }
-                    matches = result; completedSearch = search
-                }
-            }
-            .folioPanelTitle("目录")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                if searching {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("清空") { query = ""; fieldGeneration += 1 }
-                            .accessibilityLabel("清空并返回目录")
-                    }
-                } else if chapters.indices.contains(current) {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button { locateRequest += 1 } label: { FolioIcon("location") }
-                            .accessibilityLabel("定位当前章")
-                            .accessibilityIdentifier("directory.locateCurrent")
-                    }
-                }
-                if editable {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(editing ? "完成" : "编辑") { editing.toggle() }
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            var actions = [FolioChoice]()
-                            if rescanText != nil {
-                                actions.append(FolioChoice(title: "重新识别目录", icon: "text.magnifyingglass") { maintenance = .rescan })
-                            }
-                            actions.append(FolioChoice(title: "批量改名", icon: "pencil") { maintenance = .rename })
-                            options(title: "目录管理", choices: actions)
-                        } label: { FolioIcon("ellipsis.circle") }
+        VStack(spacing: 0) {
+            FolioPaperTopBar(title: "目录", back: searching && completedSearch == search && filtered.isEmpty, close: { dismiss() }) {
+                if searching && completedSearch == search && filtered.isEmpty {
+                    FolioPaperTopAction(title: "清空", action: clearSearch)
+                } else if editable {
+                    FolioPaperTopAction(title: "管理", action: manageDirectory)
                         .accessibilityLabel("目录管理")
+                }
+            }
+            CommittedSearchField(prompt: "搜索章节", text: query, clearLabel: "清空并返回目录", changed: { query = $0 })
+                .id(fieldGeneration)
+                .frame(height: 48)
+                .padding(.horizontal, FolioDesign.inset)
+                .padding(.top, 18)
+            if !searching || !filtered.isEmpty {
+                HStack {
+                    Text(searching ? "找到 \(filtered.count) 章" : volumeHeading)
+                        .font(.folio(14, .medium)).foregroundStyle(FolioColors.accent)
+                        .directoryReview(FolioQA.isBoard("D1") && searching, "D1")
+                        .directoryReview(FolioQA.isBoard("A4") && !searching, "A4")
+                    Spacer(minLength: 12)
+                    if chapters.indices.contains(current) {
+                        Button("定位当前章") {
+                            if searching { clearSearch() }
+                            locateRequest += 1
+                        }
+                        .buttonStyle(.plain)
+                        .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("directory.locateCurrent")
                     }
+                }
+                .padding(.horizontal, FolioDesign.inset)
+                .padding(.top, 14)
+            }
+            ZStack {
+                // Keep the unfiltered list mounted with its native scroll position.
+                ScrollViewReader { proxy in
+                    directoryList(DirectoryIndices(chapters: chapters, matches: nil))
+                        .task(id: DirectoryPosition(chapter: current, revision: revision)) {
+                            guard chapters.indices.contains(current) else { return }
+                            await Task.yield()
+                            guard !Task.isCancelled else { return }
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) { proxy.scrollTo(chapters[current].start, anchor: .center) }
+                        }
+                        .onChange(of: locateRequest) { _, _ in
+                            guard chapters.indices.contains(current) else { return }
+                            withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) {
+                                proxy.scrollTo(chapters[current].start, anchor: .center)
+                            }
+                            focusedChapter = current
+                        }
+                }
+                .opacity(searching ? 0 : 1)
+                .accessibilityHidden(searching)
+                .allowsHitTesting(!searching)
+
+                if searching {
+                    if !filtered.isEmpty { directoryList(filtered) }
+                    else if completedSearch == search {
+                        DirectoryEmptyState(title: "没有匹配的章节", detail: "缩短关键词，或清空搜索查看全部目录。",
+                                            icon: "list.bullet", actionTitle: "清空搜索", action: clearSearch)
+                            .directoryReview(FolioQA.isBoard("M4"), "M4")
+                    } else { ProgressView().accessibilityLabel("正在查找章节") }
                 }
             }
         }
-        .sheet(item: $maintenance) { operation in
-            switch operation {
-            case .rescan:
-                if let rescanText { ChapterRescanPanel(text: rescanText, save: update) }
-            case .rename:
-                ChapterBatchEditPanel(chapters: chapters, save: update)
+        .background(FolioColors.paper.ignoresSafeArea())
+        .foregroundStyle(FolioColors.ink)
+        .task(id: DirectoryPosition(chapter: current, revision: revision)) {
+            guard chapters.indices.contains(current) else { return }
+            let titles = chapters
+            let stop = current
+            let worker = Task.detached(priority: .utility) {
+                titles[...stop].last(where: { DirectoryRole($0) == .volume })?.displayTitle ?? "全部章节"
             }
+            let volume = await worker.value
+            if !Task.isCancelled { volumeHeading = volume }
         }
+        .task(id: search) {
+            guard searching else { return }
+            let titles = chapters
+            let worker = Task.detached(priority: .userInitiated) {
+                Chapter.matchingIndices(in: titles, query: search.term)
+            }
+            let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return }
+            matches = result; completedSearch = search
+        }
+        .fullScreenCover(item: $maintenance) { operation in
+            Group {
+                switch operation {
+                case .rescan:
+                    if let rescanText {
+                        ChapterRescanPanel(text: rescanText, save: update, book: book, chapterCount: chapters.count)
+                    }
+                case .rename:
+                    ChapterBatchEditPanel(chapters: chapters, save: update, anchor: current)
+                }
+            }
+            .folioOptionHost()
+        }
+        .folioModalOverlay(isPresented: Binding(
+            get: { renameIndex != nil }, set: { if !$0 { renameIndex = nil } }
+        ), title: "修改章节标题", closeTitle: "取消") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("章节标题").font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                TextField("章节标题", text: $chapterTitle)
+                    .font(.folio(15))
+                    .padding(14)
+                    .background(FolioColors.panel, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(FolioColors.rule) }
+                Text("标题将在目录和阅读页同步更新。")
+                    .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                Button("保存", action: applyRename)
+                    .buttonStyle(FolioPrimaryButtonStyle())
+                    .disabled(chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .padding(.top, 22)
+            }
+            .padding(.horizontal, FolioDesign.inset)
+            .directoryReview(FolioQA.isBoard("E5"), "E5")
+        }
+        .folioConfirmation(isPresented: Binding(
+            get: { mergeIndex != nil }, set: { if !$0 { mergeIndex = nil } }
+        ), title: "并入上一章？", detail: mergeMessage, confirm: "合并章节") { [mergeIndex] in
+            guard let index = mergeIndex, index > 0, chapters.indices.contains(index) else { return }
+            mergeIndex = nil
+            var updated = chapters
+            updated.remove(at: index)
+            persist(updated)
+        }
+        .alert("无法保存目录", isPresented: Binding(
+            get: { error != nil }, set: { if !$0 { error = nil } }
+        )) { Button("好", role: .cancel) { error = nil } } message: { Text(error ?? "") }
+        .task {
+            await Task.yield()
+            let following = min(current + 1, chapters.count - 1)
+            if FolioQA.isBoard("E1") { manageDirectory() }
+            else if FolioQA.isBoard("L3"), chapters.indices.contains(following) { chapterActions(following) }
+            else if FolioQA.isBoard("E5"), chapters.indices.contains(following) { beginRename(following) }
+            else if FolioQA.isBoard("E6"), following > 0 { mergeIndex = following }
+            else { maintenance = Maintenance.initial }
+        }
+    }
+
+    private var mergeMessage: String {
+        guard let index = mergeIndex, index > 0, chapters.indices.contains(index) else { return "" }
+        return "「\(chapters[index].displayTitle)」的正文将接到「\(chapters[index - 1].displayTitle)」末尾，目录中将减少一个章节。"
+    }
+
+    private func clearSearch() { query = ""; fieldGeneration += 1 }
+
+    private func manageDirectory() {
+        var actions: [FolioChoice] = []
+        if rescanText != nil {
+            actions.append(FolioChoice(title: "重新识别目录", icon: "arrow.clockwise", showsDisclosure: true) { maintenance = .rescan })
+        }
+        actions.append(FolioChoice(title: "批量改名", icon: "pencil", showsDisclosure: true) { maintenance = .rename })
+        options(title: "目录管理", cancelTitle: "关闭", choices: actions)
+    }
+
+    private func chapterActions(_ index: Int) {
+        var choices = [FolioChoice(title: "修改标题", icon: "pencil", showsDisclosure: true) { beginRename(index) }]
+        if index > 0 {
+            choices.append(FolioChoice(title: "并入上一章", icon: "arrow.uturn.backward", isDestructive: true, showsDisclosure: true) {
+                mergeIndex = index
+            })
+        }
+        options(title: "编辑此章", detail: chapters[index].displayTitle, cancelTitle: "取消", choices: choices)
+    }
+
+    private func beginRename(_ index: Int) {
+        chapterTitle = chapters[index].displayTitle
+        renameIndex = index
+    }
+
+    private func applyRename() {
+        let name = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let index = renameIndex, chapters.indices.contains(index), !name.isEmpty else { return }
+        renameIndex = nil
+        var updated = chapters
+        let parts = TextImport.heading(name) ?? ("", name)
+        updated[index].number = parts.0
+        updated[index].title = parts.1
+        updated[index].opensPage = true
+        persist(updated)
+    }
+
+    private func persist(_ updated: [Chapter]) {
+        do { try update(updated) } catch { self.error = error.localizedDescription }
     }
 
     private func directoryList(_ rows: DirectoryIndices) -> some View {
@@ -305,57 +252,64 @@ struct DirectoryPanel: View {
     private func directoryRow(_ row: DirectoryIndices.Row) -> some View {
         let index = row.index
         let start = row.id
+        let chapter = chapters[index]
         let end = index + 1 < chapters.count ? chapters[index + 1].start : sourceLength
         let span = ChapterReadCoverage.Span(start: start, end: end)
         let read = coverage?.contains(span) == true
         let partial = !read && coverage?.overlaps(span) == true
-        let role = DirectoryRole(chapters[index])
-        return HStack(spacing: 16) {
+        let role = DirectoryRole(chapter)
+        let selected = index == current
+        let color = selected ? FolioColors.accent : (read ? FolioColors.readInk : FolioColors.ink)
+        let ordinal = ChapterReport.ordinal(chapter.number)
+        return HStack(spacing: 0) {
             Button { go(index) } label: {
-                HStack(spacing: 11) {
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(index == current ? FolioColors.toggle : .clear)
-                        .frame(width: 3, height: 18)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        if role == .volume || role == .appendix {
-                            Text(role == .volume ? "分卷" : "附录").font(.caption2.weight(.medium))
-                                .foregroundStyle(FolioColors.secondaryInk)
-                        }
-                        Text(chapters[index].displayTitle)
-                            .font(role == .volume ? .headline : (role == .continuation ? .callout : .body))
-                            .fontWeight(index == current ? .semibold : .regular)
-                            .foregroundStyle(read ? FolioColors.secondaryInk : FolioColors.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if partial { Text("部分已读").font(.caption2).foregroundStyle(FolioColors.secondaryInk) }
+                HStack(spacing: 14) {
+                    if let ordinal {
+                        Text(ordinal.formatted(.number.grouping(.never).precision(.integerLength(2...))))
+                            .font(.folioNumber(16, .semibold))
+                            .frame(minWidth: 31, alignment: .leading)
                     }
-                    .padding(.leading, role == .continuation ? 18 : (role == .chapter ? 7 : 0))
+                    Text(ordinal == nil || chapter.openingTitle.isEmpty ? chapter.displayTitle : chapter.openingTitle)
+                        .font(.folio(17, selected || role == .volume ? .semibold : .regular))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if selected || read || partial {
+                        Image(systemName: selected ? "book" : (read ? "checkmark" : "circle.lefthalf.filled"))
+                            .font(.system(size: selected ? 16 : 12))
+                            .frame(width: 28)
+                            .accessibilityHidden(true)
+                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(minHeight: 46)
+                .padding(.leading, 12)
+                .padding(.trailing, editable && !selected && !read && !partial ? 0 : 12)
+                .frame(maxWidth: .infinity, minHeight: 53, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(chapters[index].displayTitle)
+            .accessibilityLabel(chapter.displayTitle)
             .accessibilityValue(read ? "已阅读" : (partial ? "部分已读" : "无已读记录"))
-            .accessibilityAddTraits(index == current ? .isSelected : [])
-            .accessibilityHint(index == current ? "当前阅读章节" : "")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityHint(selected ? "当前阅读章节" : "")
             .accessibilityFocused($focusedChapter, equals: index)
             .accessibilityIdentifier("directory.chapter.\(index)")
-            if editing {
-                Button {
-                    var actions = [FolioChoice(title: "修改标题", icon: "pencil") { rename(index) }]
-                    if index > 0 {
-                        actions.append(FolioChoice(title: "并入上一章", icon: "arrow.turn.up.left") { merge(index) })
-                    }
-                    options(title: chapters[index].displayTitle, choices: actions)
-                } label: { FolioIcon("ellipsis") }
+            .modifier(DirectoryRowLongPress(editable: editable, edit: { chapterActions(index) }, activate: { go(index) }))
+            .accessibilityAction(named: Text("编辑此章")) { if editable { chapterActions(index) } }
+
+            if editable && !selected && !read && !partial {
+                Button { chapterActions(index) } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 13))
+                        .foregroundStyle(FolioColors.secondaryInk)
+                        .frame(width: 53, height: 53).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 .accessibilityLabel("编辑此章")
             }
         }
-        .listRowInsets(EdgeInsets(top: 7, leading: FolioDesign.inset - 10,
-                                  bottom: 7, trailing: FolioDesign.inset))
-        .listRowSeparatorTint(FolioColors.rule)
+        .foregroundStyle(color)
+        .background(selected ? FolioColors.selection : .clear, in: RoundedRectangle(cornerRadius: 10))
+        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
     }
 
 }
@@ -364,7 +318,7 @@ struct SearchPanel: View {
     let document: BookDocument
     let jump: (SearchHit) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var request = Request(query: "", offset: 0)
+    @State private var request = Request(query: DirectoryReviewInput.bookTerm, offset: 0)
     @State private var sections: [ResultSection] = []
     @State private var resultCount = 0
     private struct ResultSection: Identifiable {
@@ -388,62 +342,91 @@ struct SearchPanel: View {
 
     var body: some View {
         let current = request
+        VStack(spacing: 0) {
+            FolioPaperTopBar(title: "全文搜索", closeLabel: "返回正文", close: { dismiss() }) {
+                FolioPaperTopAction(title: "关闭", action: { dismiss() })
+            }
+            CommittedSearchField(prompt: "搜索当前书籍", text: current.query, clearLabel: "清空全文搜索", changed: updateQuery)
+                .frame(height: 48)
+                .padding(.horizontal, FolioDesign.inset)
+                .padding(.top, 18)
 
-        NavigationStack {
-            VStack(spacing: 0) {
-                CommittedSearchField(prompt: "搜索当前书籍", changed: updateQuery)
-                    .frame(height: 48)
-                    .padding(.horizontal, FolioDesign.inset - 8)
-                if sections.isEmpty {
-                    Group {
-                        if busy { ProgressView().accessibilityLabel("正在查找正文") }
-                        else {
-                            PaperPanelStatus(title: current.term.isEmpty ? "输入关键词" : "没有匹配的内容",
-                                            detail: current.term.isEmpty ? "在本书正文中查找字词或句子。" : "试试更短的词，或检查标点和空格。")
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if sections.isEmpty {
+                if busy || (!current.term.isEmpty && finishedQuery != current.term) {
+                    ProgressView().accessibilityLabel("正在查找正文")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if current.term.isEmpty {
+                    PaperPanelStatus(title: "输入关键词", detail: "在本书正文中查找字词或句子。")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    List {
-                        ForEach(sections) { section in
-                            Section(document.chapters[section.id].displayTitle) {
-                                ForEach(section.hits) { entry in
-                                    let hit = entry.hit
-                                    Button { jump(hit) } label: {
-                                        VStack(alignment: .leading, spacing: 5) {
-                                            Text("第 \(entry.ordinal) 处")
-                                                .font(.caption.monospacedDigit()).foregroundStyle(FolioColors.secondaryInk)
-                                            excerpt(hit).font(.callout).foregroundStyle(FolioColors.ink).lineLimit(4)
-                                        }
-                                        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-                                        .contentShape(Rectangle())
+                    DirectoryEmptyState(title: "没有匹配的内容", detail: "请检查标点和空格，或换个关键词。",
+                                        icon: "magnifyingglass", actionTitle: "重新搜索", action: { updateQuery("") })
+                        .directoryReview(FolioQA.isBoard("K2"), "K2")
+                }
+            } else {
+                Text("\(sections.count) 章中有 \(resultCount) 处匹配")
+                    .font(.folio(14, .medium)).foregroundStyle(FolioColors.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, FolioDesign.inset)
+                    .padding(.top, 24)
+                    .padding(.bottom, 12)
+                    .directoryReview(FolioQA.isBoard("D2"), "D2")
+
+                List {
+                    ForEach(sections) { section in
+                        Section {
+                            ForEach(section.hits) { entry in
+                                let hit = entry.hit
+                                Button { jump(hit) } label: {
+                                    HStack(spacing: 12) {
+                                        excerpt(hit).font(.folio(15)).foregroundStyle(FolioColors.secondaryInk).lineLimit(4)
+                                        Spacer(minLength: 8)
+                                        Image(systemName: "chevron.right").font(.system(size: 12))
+                                            .foregroundStyle(FolioColors.secondaryInk).accessibilityHidden(true)
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityIdentifier("search.hit.\(hit.offset)")
+                                    .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("search.hit.\(hit.offset)")
+                                .listRowBackground(Color.clear)
+                                .listRowSeparatorTint(FolioColors.rule)
+                                .listRowInsets(EdgeInsets(top: 6, leading: FolioDesign.inset, bottom: 6, trailing: FolioDesign.inset))
                             }
-                        }
-                        if busy {
-                            ProgressView().frame(maxWidth: .infinity)
-                        } else if let nextOffset {
-                            Button("加载更多结果") {
-                                busy = true
-                                request = Request(query: current.query, offset: nextOffset)
-                            }
+                        } header: {
+                            Text(document.chapters[section.id].displayTitle)
+                                .font(.folioSerif(18, .semibold)).foregroundStyle(FolioColors.ink)
+                                .textCase(nil)
+                                .padding(.top, 10)
+                                .padding(.bottom, 6)
                         }
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .background(FolioColors.paper)
+                }
+                .listStyle(.plain)
+                .environment(\.defaultMinListHeaderHeight, 0)
+                .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+
+                if busy {
+                    ProgressView().frame(maxWidth: .infinity).padding(12)
+                } else if let nextOffset {
+                    Button("加载更多结果") {
+                        busy = true
+                        request = Request(query: current.query, offset: nextOffset)
+                    }
+                    .buttonStyle(FolioSecondaryButtonStyle())
+                    .padding(.horizontal, FolioDesign.inset)
+                    .padding(.vertical, 10)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(FolioColors.paper)
-            .folioPanelTitle("全文搜索")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
-            .task(id: current) { await load(current) }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(FolioColors.paper.ignoresSafeArea())
+        .foregroundStyle(FolioColors.ink)
+        .task(id: current) { await load(current) }
     }
+
+    @State private var finishedQuery: String?
 
     private func updateQuery(_ query: String) {
         guard query != request.query else { return }
@@ -453,6 +436,7 @@ struct SearchPanel: View {
         sections = []
         resultCount = 0
         nextOffset = nil
+        finishedQuery = nil
         busy = !updated.term.isEmpty
     }
 
@@ -478,6 +462,7 @@ struct SearchPanel: View {
             sections[last].hits.append(NumberedHit(ordinal: resultCount, hit: hit))
         }
         nextOffset = page.nextOffset
+        finishedQuery = query
         busy = false
         if search.offset == 0 {
             ReadingTrace.signposter.emitEvent("First Search Results Published", "\(page.hits.count) hits")
@@ -489,14 +474,39 @@ struct SearchPanel: View {
         if let range = Range(hit.match, in: hit.excerpt),
            let lower = AttributedString.Index(range.lowerBound, within: value),
            let upper = AttributedString.Index(range.upperBound, within: value) {
-            value[lower..<upper].font = .callout.bold()
+            value[lower..<upper].foregroundColor = FolioColors.warning
         }
         return Text(value)
     }
 }
 
-private struct CommittedSearchField: UIViewRepresentable {
+private struct CommittedSearchField: View {
     let prompt: String
+    let text: String
+    let clearLabel: String
+    let changed: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            NativeCommittedSearchField(prompt: prompt, text: text, changed: changed)
+            if !text.isEmpty {
+                Button { changed("") } label: {
+                    Image(systemName: "xmark").font(.system(size: 14))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(FolioColors.secondaryInk)
+                .accessibilityLabel(clearLabel)
+                .padding(.trailing, 4)
+            }
+        }
+        .background(FolioColors.searchFill, in: Capsule())
+    }
+}
+
+private struct NativeCommittedSearchField: UIViewRepresentable {
+    let prompt: String
+    let text: String
     let changed: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(changed: changed) }
@@ -506,12 +516,18 @@ private struct CommittedSearchField: UIViewRepresentable {
         field.searchBarStyle = .minimal
         field.placeholder = prompt
         field.autocapitalizationType = .none
+        field.text = text
         field.delegate = context.coordinator
+        field.searchTextField.font = UIFont.preferredFont(forTextStyle: .subheadline)
+        field.searchTextField.adjustsFontForContentSizeCategory = true
+        field.searchTextField.backgroundColor = .clear
+        field.searchTextField.clearButtonMode = .never
         return field
     }
 
     func updateUIView(_ field: UISearchBar, context: Context) {
         context.coordinator.changed = changed
+        if field.searchTextField.markedTextRange == nil, field.text != text { field.text = text }
     }
 
     final class Coordinator: NSObject, UISearchBarDelegate {
@@ -527,5 +543,41 @@ private struct CommittedSearchField: UIViewRepresentable {
             changed(searchBar.text ?? "")
             searchBar.resignFirstResponder()
         }
+    }
+}
+
+private struct DirectoryRowLongPress: ViewModifier {
+    let editable: Bool
+    let edit: () -> Void
+    let activate: () -> Void
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if editable {
+            content.highPriorityGesture(LongPressGesture(minimumDuration: 0.45, maximumDistance: 10)
+                .exclusively(before: TapGesture()).onEnded { result in
+                    switch result {
+                    case .first(true): edit()
+                    case .first(false): break
+                    case .second: activate()
+                    }
+                })
+        } else { content }
+    }
+}
+
+private enum DirectoryReviewInput {
+    static var chapterTerm: String {
+        #if DEBUG && targetEnvironment(simulator)
+        return FolioQA.isBoard("D1") ? "渡口" : (FolioQA.isBoard("M4") ? "钟楼" : "")
+        #else
+        return ""
+        #endif
+    }
+    static var bookTerm: String {
+        #if DEBUG && targetEnvironment(simulator)
+        return FolioQA.isBoard("D2") ? "渡口" : (FolioQA.isBoard("K2") ? "老船长" : "")
+        #else
+        return ""
+        #endif
     }
 }

@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 import zlib
 
-from capture import HERE, ROOT, NAME_PREFIX, export_screenshots, pixel_size, select_devices
+from capture import HERE, ROOT, NAME_PREFIX, choose_states, export_screenshots, pixel_size, select_devices
 
 
 def png(width, height):
@@ -53,6 +53,38 @@ class EvidenceTests(unittest.TestCase):
         registered = json.loads((HERE / "states.json").read_text(encoding="utf-8"))
         self.assertEqual(len(names), len(set(names)))
         self.assertCountEqual(names, registered.keys())
+
+    def test_78_design_nodes_match_unique_swift_test_routines(self):
+        swift = (ROOT / "UITests" / "FolioVisualBaselineTests.swift").read_text(encoding="utf-8")
+        pairs = re.findall(r'func test([A-M][1-6])\(\) throws \{ try captureBoard\("([A-M][1-6])"\)', swift)
+        catalog = choose_states("figma")
+        self.assertEqual(len(pairs), 78)
+        self.assertTrue(all(name == board for name, board in pairs))
+        self.assertEqual([name for name, _ in pairs], list(catalog))
+        self.assertEqual(len({entry["figma_node_id"] for entry in catalog.values()}), 78)
+        self.assertEqual(len({entry["reference_pdf_page"] for entry in catalog.values()}), 78)
+
+    def test_four_shards_are_balanced_and_reconstruct_the_complete_design(self):
+        partitions = [choose_states("figma", f"{i}/4") for i in range(1, 5)]
+        self.assertEqual([len(p) for p in partitions], [20, 20, 19, 19])
+        self.assertEqual([board for partition in partitions for board in partition], list(choose_states("figma")))
+        self.assertEqual(list(choose_states("figma", boards=["H6", "A1"])), ["H6", "A1"])
+        for malformed in ["0/4", "4/3", "1/100", "2", "3/0"]:
+            with self.assertRaises(ValueError):
+                choose_states("figma", malformed)
+        with self.assertRaises(ValueError):
+            choose_states("figma", boards=["A1", "A1"])
+        with self.assertRaises(ValueError):
+            choose_states("figma", boards=["N1"])
+
+    def test_figma_capture_retains_board_provenance_and_export_supports_failure_partials(self):
+        self.manifest(self.attachment(f"{NAME_PREFIX}A1_0.png"))
+        plan = choose_states("figma", boards=["A1", "B1"])
+        result, = export_screenshots(self.raw, self.out, plan, allow_incomplete=True)
+        self.assertEqual(result["state"], "A1")
+        self.assertEqual(result["figma_node_id"], "2:138")
+        self.assertEqual(result["reference_pdf_page"], 3)
+        self.assertNotIn("B1.png", {p.name for p in self.out.iterdir()})
 
     def test_index_uses_unchanged_png_name_and_dimensions(self):
         self.manifest(self.attachment(f"{NAME_PREFIX}first_0.png"),

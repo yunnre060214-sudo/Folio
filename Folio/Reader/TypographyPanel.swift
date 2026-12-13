@@ -1,14 +1,29 @@
 import SwiftUI
 
-/// Shared by the live reader and the shelf's default typography editor.
+struct SettingsScopeDiscard {
+    let detail: String
+    let action: () -> Void
+}
+
+/// One set of controls powers the live reader and the default typography page.
 struct ReaderTypographyPanel: View {
     enum Section: String, CaseIterable, Identifiable {
-        case text = "文字", paragraph = "段落", page = "页边距"
+        case text, paragraph, page
         var id: Self { self }
+        var title: String {
+            switch self {
+            case .text: return "文字"
+            case .paragraph: return "段落"
+            case .page: return "页边距"
+            }
+        }
     }
 
+    private enum Page { case settings, scope, typefaces, textDetails, paragraphDetails }
     @Binding var draft: ReadingSettings
     var bookOnly: Binding<Bool>?
+    var bookTitle: String?
+    var confirmScopeDiscard: ((SettingsScopeDiscard) -> Void)?
     let fonts: [FontFace]
     let importFont: () -> Void
     let manageFonts: () -> Void
@@ -16,185 +31,479 @@ struct ReaderTypographyPanel: View {
     let commit: () -> Void
     @EnvironmentObject private var library: Library
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var section = Section.text
-    @State private var showingTypefaces = false
     @Environment(\.folioOptions) private var options
+    @State private var section = Section.text
+    @State private var page = Page.settings
+    @State private var showingRoles = false
+    @State private var initializedReview = false
 
-    private enum Confirmation { case reset, followDefault }
+    var body: some View {
+        VStack(spacing: 0) {
+            if bookOnly != nil {
+                Capsule().fill(FolioColors.handle)
+                    .frame(width: 40, height: 4)
+                    .padding(.top, 10)
+                    .accessibilityHidden(true)
+                header
+            }
+            switch page {
+            case .settings: settingsBody
+            case .scope: scopeBody
+            case .typefaces: fontPicker
+            case .textDetails: textDetails
+            case .paragraphDetails: paragraphDetails
+            }
+        }
+        .padding(.horizontal, FolioDesign.inset)
+        .foregroundStyle(FolioColors.ink)
+        .tint(FolioColors.accent)
+        .background {
+            if bookOnly == nil {
+                FolioColors.paper.ignoresSafeArea(edges: .bottom)
+            } else {
+                UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24)
+                    .fill(FolioColors.panel)
+                    .shadow(color: FolioColors.ink.opacity(0.08), radius: 15, x: 0, y: -3)
+                    .ignoresSafeArea(edges: .bottom)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAction(.escape) {
+            if page != .settings { page = .settings }
+            else { done?() }
+        }
+        .fullScreenCover(isPresented: $showingRoles, onDismiss: {
+            if pendingFontManagement {
+                pendingFontManagement = false
+                manageFonts()
+            }
+        }) {
+            NavigationStack {
+                FontRolesPage(settings: draft, manageFonts: {
+                    showingRoles = false
+                    // The parent presents the font library after the roles cover has left the screen.
+                    pendingFontManagement = true
+                }, close: { showingRoles = false })
+            }
+            .tint(FolioColors.accent)
+        }
+        .task { await prepareReview() }
+    }
 
-    @ViewBuilder var body: some View {
-        if showingTypefaces { fontPicker }
-        else { settingsBody }
+    @State private var pendingFontManagement = false
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Text(pageTitle).font(.folio(19, .semibold)).accessibilityAddTraits(.isHeader)
+                .settingsReviewAnchor("G3", "G4", "L1", "M2")
+            if page == .settings, let bookOnly {
+                Button { page = .scope } label: {
+                    HStack(spacing: 7) {
+                        Text(bookOnly.wrappedValue ? "仅本书" : "通用排版").font(.folio(15, .medium))
+                        Image(systemName: "chevron.down").font(.folio(11)).accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 14)
+                }
+                .foregroundStyle(FolioColors.accent)
+                .accessibilityLabel("排版应用范围")
+                .accessibilityValue(bookOnly.wrappedValue ? "仅本书" : "通用排版")
+                .accessibilityIdentifier("typography.scope")
+            }
+            Spacer(minLength: 0)
+            if page == .settings, let done {
+                panelAction("完成", identifier: "typography.done", action: done)
+            } else if page == .scope {
+                panelAction("完成") { page = .settings }
+            } else {
+                panelAction("返回排版") { page = .settings }
+            }
+        }
+        .frame(minHeight: 52)
+        .padding(.bottom, 6)
+    }
+
+    private var pageTitle: String {
+        switch page {
+        case .settings: return "排版"
+        case .scope: return "排版应用范围"
+        case .typefaces: return "正文字体"
+        case .textDetails: return "文字细节"
+        case .paragraphDetails: return "段落细节"
+        }
     }
 
     private var settingsBody: some View {
-        VStack(spacing: 0) {
-            if let bookOnly, let done {
-                HStack(spacing: 8) {
-                    Text("排版").font(.headline).accessibilityAddTraits(.isHeader)
-                    scopeMenu(bookOnly)
-                    Spacer(minLength: 0)
-                    Button("完成", action: done)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .foregroundStyle(FolioColors.ink)
-                        .accessibilityIdentifier("typography.done")
+        Group {
+            if bookOnly == nil {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        FolioDivider()
+                        SettingsFontSample()
+                            .padding(.top, 24)
+                            .padding(.bottom, 30)
+                            .settingsReviewAnchor("H4")
+                        tabs
+                        settingsRows.padding(.top, 28)
+                    }.padding(.bottom, 20)
                 }
+            } else {
+                tabs
+                panelScroll { settingsRows }.id(section)
+                    .padding(.top, 6)
             }
-            Picker("排版类别", selection: $section) {
-                ForEach(Section.allCases) { item in Text(item.rawValue).tag(item) }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("typography.sections")
-            ScrollView {
-                VStack(spacing: 4) {
-                    switch section {
-                    case .text:
-                        sizeControl
-                        fontMenu
-                        if draft.usesSystemTypeface {
-                            Toggle("系统粗体", isOn: immediate(Binding(
-                                get: { draft.bodyWeight == .bold },
-                                set: { draft.bodyWeight = $0 ? .bold : .standard }
-                            )))
-                            .toggleStyle(.switch)
-                            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-                            .accessibilityIdentifier("typography.systemBold")
-                        }
-                        choice("阅读纸色", AppearanceSettings.Reading.allCases,
-                               Binding(get: { library.appearance.reading }, set: library.setReadingAppearance), label: \.title)
-                        metric("行距", $draft.lineSpacing, in: 0...22)
-                        metric("字距", $draft.letterSpacing, in: ReadingSettings.trackingRange,
-                               step: ReadingSettings.trackingStep)
-                        fontRoles
-                    case .paragraph:
-                        metric("行距", $draft.lineSpacing, in: 0...22)
-                        metric("段距", $draft.paragraphSpacing, in: ReadingSettings.paragraphSpacingRange,
-                               step: ReadingSettings.paragraphSpacingStep)
-                        choice("首行缩进", ReadingSettings.Indent.allCases, $draft.indent, label: \.rawValue)
-                        choice("正文对齐", [true, false], Binding($draft.justifyText, default: true)) {
-                            $0 ? "两端对齐" : "自然对齐"
-                        }
-                        Toggle("收起段间单空行", isOn: immediate(Binding($draft.compactBlankLines, default: false)))
-                            .frame(minHeight: 44)
-                    case .page:
-                        metric("左边距", $draft.leftMargin, in: 15...54)
-                        metric("右边距", $draft.rightMargin, in: 15...54)
-                        metric("上留白", Binding($draft.topPadding, default: 0), in: 0...40)
-                        metric("下留白", Binding($draft.bottomPadding, default: 0), in: 0...40)
-                    }
-                    if bookOnly == nil {
-                        Button("恢复出厂排版…") { confirm(.reset) }
-                            .frame(minHeight: 44)
-                    }
-                }
-                .font(.subheadline)
-                // Keep the native switch thumb and expanded hit target clear of the scroll clip,
-                // including its trailing edge on compact screens.
-                .padding(.horizontal, 8)
-                .padding(.top, 6)
-                .padding(.bottom, 14)
-                .frame(maxWidth: .infinity)
-            }
-            .id(section)
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .accessibilityAction(.escape) { done?() }
-        .foregroundStyle(FolioColors.ink)
-        .tint(FolioColors.toggle)
-        .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
     }
 
-    private func confirm(_ operation: Confirmation) {
-        let follow = operation == .followDefault
-        let detail = follow ? "本书将跟随通用设置，其他书籍不变。" :
-            (bookOnly?.wrappedValue == true ? "只重置本书的排版，不改变书签或阅读位置。" :
-                "所有跟随通用排版的书籍都将使用出厂值；独立排版的书籍不变。")
-        options(title: follow ? "改用通用排版？" : "恢复出厂排版？", detail: detail, choices: [
-            FolioChoice(title: follow ? "舍弃本书排版，跟随通用排版" : "恢复出厂排版", icon: "arrow.counterclockwise") {
-                if follow { bookOnly?.wrappedValue = false }
-                else { draft = ReadingSettings(); commit() }
+    private var tabs: some View {
+        SettingsSegments(values: Section.allCases, selection: $section, label: \.title) {
+            "typography.section.\($0.rawValue)"
+        }
+    }
+
+    @ViewBuilder private var settingsRows: some View {
+        switch section {
+        case .text:
+            if bookOnly == nil {
+                metric("字号", $draft.size, in: ReadingSettings.sizeRange, step: ReadingSettings.sizeStep)
+                    .padding(.bottom, 15)
+                fontMenu
+                FolioDivider()
+                if draft.usesSystemTypeface { boldControl; FolioDivider() }
+                lineSpacing
+                letterSpacing
+                Button { showingRoles = true } label: {
+                    SettingsFlatRow(title: "字体分工与替代", disclosure: true)
+                }
+                .padding(.top, 12)
+                FolioDivider()
+            } else {
+                sizeControl
+                fontMenu
+                FolioDivider()
             }
-        ])
+            if bookOnly != nil { textDetailsRow; FolioDivider() }
+        case .paragraph:
+            lineSpacing
+            metric("段距", $draft.paragraphSpacing, in: ReadingSettings.paragraphSpacingRange,
+                   step: ReadingSettings.paragraphSpacingStep)
+            metric("首行缩进", indentNumber, in: 0...2) { "\(formatted($0)) 字" }
+            Button { page = .paragraphDetails } label: {
+                SettingsFlatRow(title: "正文对齐", value: draft.justifyText == false ? "自然对齐" : "两端对齐",
+                                disclosure: true, height: 49)
+            }
+            .accessibilityIdentifier("typography.paragraphDetails")
+            FolioDivider()
+        case .page:
+            metric("左边距", $draft.leftMargin, in: 15...54)
+            metric("右边距", $draft.rightMargin, in: 15...54)
+            metric("上留白", Binding($draft.topPadding, default: 0), in: 0...40)
+            metric("下留白", Binding($draft.bottomPadding, default: 0), in: 0...40)
+        }
+        if bookOnly == nil {
+            Button { reset() } label: {
+                SettingsFlatRow(title: "恢复出厂排版", leadingIcon: "arrow.uturn.backward",
+                                disclosure: true, color: FolioColors.destructive, height: 74)
+            }
+            FolioDivider()
+            if section == .text { textDetailsRow; FolioDivider() }
+        }
     }
 
-    private func scopeMenu(_ scope: Binding<Bool>) -> some View {
-        Button {
-            let scopeChoice = scope.wrappedValue
-                ? FolioChoice(title: "改用通用排版…", icon: "books.vertical") { confirm(.followDefault) }
-                : FolioChoice(title: "仅为本书调整", icon: "book") { scope.wrappedValue = true }
-            options(title: "排版应用范围", choices: [
-                scopeChoice, FolioChoice(title: "恢复出厂排版…", icon: "arrow.counterclockwise") { confirm(.reset) }
+    private var textDetailsRow: some View {
+        Button { page = .textDetails } label: {
+            SettingsFlatRow(title: "纸色与间距", value: library.appearance.reading.title,
+                            disclosure: true, height: 59)
+        }
+        // VoiceOver announcements name the persisted setting; on-screen copy names the subpage.
+        .accessibilityLabel("阅读纸色")
+        .accessibilityValue(library.appearance.reading.title)
+        .accessibilityIdentifier("typography.textDetails")
+    }
+
+    private var textDetails: some View {
+        panelScroll {
+            if bookOnly == nil { standaloneHeader }
+            ReadingPaperPicker(selection: Binding(get: { library.appearance.reading },
+                                                  set: library.setReadingAppearance))
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+            if draft.usesSystemTypeface { boldControl; FolioDivider() }
+            lineSpacing
+            letterSpacing
+            Button { showingRoles = true } label: {
+                SettingsFlatRow(title: "字体分工与替代", disclosure: true)
+            }
+        }
+    }
+
+    private var paragraphDetails: some View {
+        panelScroll {
+            if bookOnly == nil { standaloneHeader }
+            SettingsSectionHeading(title: "正文对齐")
+                .padding(.top, 18).padding(.bottom, 18)
+            SettingsSegments(values: [true, false],
+                             selection: immediate(Binding($draft.justifyText, default: true)),
+                             label: { $0 ? "两端对齐" : "自然对齐" })
+                .padding(.bottom, 30)
+            Toggle("收起段间单空行", isOn: immediate(Binding($draft.compactBlankLines, default: false)))
+                .font(.folio(16)).frame(minHeight: 55)
+                .accessibilityIdentifier("typography.compactBlankLines")
+            FolioDivider()
+            Text("保留段落之间的间距，收起多余的单行空白。")
+                .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 22)
+        }
+    }
+
+    private var standaloneHeader: some View {
+        HStack {
+            Text(pageTitle).font(.folio(19, .semibold)).accessibilityAddTraits(.isHeader)
+            Spacer()
+            panelAction("返回排版") { page = .settings }
+        }
+        .padding(.top, 8)
+    }
+
+    private var scopeBody: some View {
+        panelScroll {
+            scopeRow("通用排版", "使用同一套设置的书会一起变化", icon: "square.on.square",
+                     selected: bookOnly?.wrappedValue == false) {
+                if bookOnly?.wrappedValue == true { confirmDefaultScope() }
+                else { page = .settings }
+            }
+            FolioDivider()
+            scopeRow("仅为本书调整", bookTitle.map { "单独保存《\($0)》的排版" } ?? "单独保存当前书籍的排版", icon: "book",
+                     selected: bookOnly?.wrappedValue == true) {
+                if bookOnly?.wrappedValue == false { bookOnly?.wrappedValue = true }
+                page = .settings
+            }
+            FolioDivider()
+            Button { reset() } label: {
+                SettingsFlatRow(title: "恢复出厂排版", leadingIcon: "arrow.uturn.backward",
+                                disclosure: true, color: FolioColors.destructive, height: 70)
+            }
+            FolioDivider()
+        }
+    }
+
+    private func scopeRow(_ title: String, _ detail: String, icon: String, selected: Bool,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: icon).font(.folio(17)).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.folio(16, selected ? .semibold : .regular))
+                    Text(detail).font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                }
+                Spacer(minLength: 0)
+                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+            .foregroundStyle(selected ? FolioColors.accent : FolioColors.ink)
+            .frame(minHeight: 72)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
+        .accessibilityHint(detail)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func confirmDefaultScope() {
+        let detail = bookTitle.map { "将舍弃《\($0)》的独立排版，以后这本书会跟随通用设置。" }
+            ?? "将舍弃本书的独立排版，以后这本书会跟随通用设置。"
+        let request = SettingsScopeDiscard(detail: detail) {
+            bookOnly?.wrappedValue = false
+            page = .settings
+        }
+        if let confirmScopeDiscard { confirmScopeDiscard(request) }
+        else {
+            options(title: "改用通用排版？", detail: detail, cancelTitle: "取消", choices: [
+                FolioChoice(title: "舍弃本书排版", isDestructive: true, action: request.action)
             ])
-        } label: {
-            HStack(spacing: 4) {
-                Text(scope.wrappedValue ? "仅本书" : "通用排版")
-                Image(systemName: "chevron.down").font(.caption2)
-            }
-            .font(.subheadline)
-            .frame(minHeight: 44)
         }
-        .foregroundStyle(FolioColors.ink)
-        .buttonStyle(.plain)
-        .accessibilityLabel("排版应用范围")
-        .accessibilityValue(scope.wrappedValue ? "仅本书" : "通用排版")
-        .accessibilityIdentifier("typography.scope")
+    }
+
+    private func reset() {
+        SettingsResetConfirmation.present(using: options, bookOnly: bookOnly?.wrappedValue == true) {
+            draft = ReadingSettings.factory
+            commit()
+            page = .settings
+        }
     }
 
     private var sizeControl: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                                                   : AnyLayout(HStackLayout(spacing: 6))
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                                                   : AnyLayout(HStackLayout(spacing: 16))
         return layout {
-            Text("字号 \(formatted(draft.size))").monospacedDigit().fixedSize()
-            HStack(spacing: 6) {
+            Text("字号").font(.folio(16))
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            HStack(spacing: 16) {
                 sizeStep(-1)
-                slider("字号", $draft.size, in: ReadingSettings.sizeRange, step: ReadingSettings.sizeStep)
+                Text(formatted(draft.size)).font(.folioNumber(19, .semibold))
+                    .monospacedDigit()
+                    .frame(minWidth: 40)
+                    .accessibilityLabel("字号")
+                    .accessibilityValue(formatted(draft.size) + " pt")
+                    .accessibilityIdentifier("typography.size.value")
+                    .accessibilityAdjustableAction { direction in
+                        switch direction {
+                        case .increment: changeSize(1)
+                        case .decrement: changeSize(-1)
+                        @unknown default: break
+                        }
+                    }
                 sizeStep(1)
             }
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: 61)
+        .settingsReviewAnchor("A5")
     }
 
+    private func changeSize(_ direction: Double) { draft.stepSize(direction); commit() }
+
     private func sizeStep(_ direction: Double) -> some View {
-        Button {
-            draft.stepSize(direction)
-            commit()
-        } label: {
+        Button { changeSize(direction) } label: {
             Image(systemName: direction < 0 ? "minus" : "plus")
+                .font(.folio(14, .medium))
                 .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                .background(FolioColors.surface, in: Circle())
+                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .foregroundStyle(FolioColors.secondaryInk)
         .accessibilityLabel(direction < 0 ? "减小字号" : "增大字号")
         .accessibilityIdentifier(direction < 0 ? "typography.size.minus" : "typography.size.plus")
         .disabled(direction < 0 ? draft.size <= ReadingSettings.sizeRange.lowerBound
                                 : draft.size >= ReadingSettings.sizeRange.upperBound)
     }
 
-    private func metric(_ name: String, _ value: Binding<Double>, in bounds: ClosedRange<Double>,
-                        step: Double = 1) -> some View {
-        HStack(spacing: 10) {
-            Text(name).fixedSize()
-            slider(name, value, in: bounds, step: step)
-            Text(formatted(value.wrappedValue)).monospacedDigit()
-                .frame(minWidth: 32, alignment: .trailing)
+    private var boldControl: some View {
+        Toggle("系统粗体", isOn: immediate(Binding(get: { draft.bodyWeight == .bold },
+                                              set: { draft.bodyWeight = $0 ? .bold : .standard })))
+            .font(.folio(16))
+            .frame(minHeight: 57)
+            .accessibilityIdentifier("typography.systemBold")
+    }
+
+    private var lineSpacing: some View {
+        metric("行距", $draft.lineSpacing, in: 0...22) { spacing in
+            let actual = max(1, draft.font(size: draft.size).lineHeight)
+            return (1 + spacing / actual).formatted(.number.precision(.fractionLength(1))) + " 倍"
+        }
+        .settingsReviewAnchor("G1")
+    }
+
+    private var letterSpacing: some View {
+        metric("字距", $draft.letterSpacing, in: ReadingSettings.trackingRange,
+               step: ReadingSettings.trackingStep)
+    }
+
+    private var indentNumber: Binding<Double> {
+        Binding(get: { Double(draft.indent.count) }, set: { value in
+            switch Int(value.rounded()) {
+            case 2: draft.indent = .two
+            case 1: draft.indent = .one
+            default: draft.indent = .none
+            }
+        })
+    }
+
+    private func metric(_ name: String, _ value: Binding<Double>, in bounds: ClosedRange<Double>, step: Double = 1,
+                        display: ((Double) -> String)? = nil) -> some View {
+        let description = display?(value.wrappedValue) ?? formatted(value.wrappedValue) + " pt"
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                                                   : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            Text(name).font(.folio(15))
+                .frame(minWidth: typeSize.isAccessibilitySize ? nil : 80, alignment: .leading)
+                .accessibilityHidden(true)
+            SettingsMetricSlider(title: name, value: value, bounds: bounds, step: step,
+                                 valueDescription: description, commit: commit)
+                .frame(minHeight: 44)
+            Text(description).font(.folioNumber(14, .medium)).monospacedDigit()
+                .foregroundStyle(FolioColors.accent)
+                .frame(minWidth: typeSize.isAccessibilitySize ? nil : 58, alignment: .trailing)
                 .accessibilityHidden(true)
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: 49)
+        .settingsReviewAnchor(name == "左边距" ? "G2" : "")
     }
 
-    private func slider(_ name: String, _ value: Binding<Double>, in bounds: ClosedRange<Double>,
-                        step: Double) -> some View {
-        Slider(value: value, in: bounds, step: step) { editing in
-            if !editing { commit() }
+    private var bodyFonts: [FontFace] { fonts.filter { EditorialFaces.Role(rawValue: $0.name) == nil } }
+
+    private var fontMenu: some View {
+        let selected = draft.fontName == ReadingSettings.systemSerifFontName ? ReadingSettings.systemSerifFontLabel :
+            (bodyFonts.first { $0.name == draft.fontName }.map { library.displayName(for: $0) } ?? "系统黑体")
+        return Button { page = .typefaces } label: {
+            SettingsFlatRow(title: "正文字体", value: selected, disclosure: true)
         }
-        .accessibilityLabel(name)
-        .accessibilityValue(formatted(value.wrappedValue) + " pt")
+        .accessibilityLabel("字体").accessibilityValue(selected)
+        .accessibilityHint("选择正文字体，或管理本机字体")
     }
 
-    /// A pick or toggle is complete immediately; slider drags only commit on release.
+    private var fontPicker: some View {
+        VStack(spacing: 0) {
+            if bookOnly == nil { standaloneHeader }
+            panelScroll {
+                fontChoice(ReadingSettings.systemSerifFontLabel, key: ReadingSettings.systemSerifFontName)
+                FolioDivider()
+                fontChoice("系统黑体", key: ReadingSettings.systemFontName)
+                FolioDivider()
+                ForEach(bodyFonts) { face in
+                    fontChoice(library.displayName(for: face), key: face.name)
+                    FolioDivider()
+                }
+            }
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                panelAction("导入字体文件", action: importFont).frame(maxWidth: .infinity)
+                panelAction("管理已导入字体", action: manageFonts).frame(maxWidth: .infinity)
+            }
+            .padding(.bottom, 16)
+        }
+    }
+
+    private func fontChoice(_ title: String, key: String) -> some View {
+        let selected = draft.fontName == key
+        return Button {
+            immediate($draft.fontName).wrappedValue = key
+            page = .settings
+        } label: {
+            HStack {
+                Text(title).font(.folio(16, selected ? .semibold : .regular))
+                Spacer(minLength: 6)
+                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+            .foregroundStyle(selected ? FolioColors.accent : FolioColors.ink)
+            .frame(minHeight: 51)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("fonts.choose.\(key)")
+    }
+
+    private func panelAction(_ title: String, identifier: String? = nil,
+                             action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(.folio(15, .medium))
+            .foregroundStyle(FolioColors.accent)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .accessibilityIdentifier(identifier ?? title)
+    }
+
+    private func panelScroll<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            VStack(spacing: 0, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 6)
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    /// A pick or toggle is complete immediately; a slider commits on release.
     private func immediate<T>(_ binding: Binding<T>) -> Binding<T> {
         Binding(get: { binding.wrappedValue }, set: { newValue in
             binding.wrappedValue = newValue
@@ -206,119 +515,22 @@ struct ReaderTypographyPanel: View {
         number.formatted(.number.precision(.fractionLength(0...2)))
     }
 
-    private func choice<T: Hashable>(_ title: String, _ values: [T], _ value: Binding<T>,
-                                     label: @escaping (T) -> String) -> some View {
-        Button {
-            options(title: title, choices: values.map { option in
-                FolioChoice(title: label(option), isSelected: option == value.wrappedValue) {
-                    immediate(value).wrappedValue = option
-                }
-            })
-        } label: { menuLabel(title, label(value.wrappedValue)) }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityValue(label(value.wrappedValue))
-    }
-
-    private var fontRoles: some View {
-        DisclosureGroup("字体分工与替代") {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(EditorialFaces.Role.allCases, id: \.rawValue) { role in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(role.usage).font(.footnote.weight(.semibold))
-                        Text(library.editorialFaces.status(role)).font(.footnote)
-                    }.accessibilityElement(children: .combine)
-                }
-                Text("正文使用上方所选字体；所选字体没有的字由系统逐字补齐。标题字库仅可在本机导入，不随安装包提供。")
-                    .font(.footnote)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .foregroundStyle(FolioColors.secondaryInk)
-            .padding(.vertical, 8)
-        }.padding(.vertical, 8)
-    }
-
-    private var bodyFonts: [FontFace] { fonts.filter { EditorialFaces.Role(rawValue: $0.name) == nil } }
-
-    private var fontMenu: some View {
-        let selected = bodyFonts.first { $0.name == draft.fontName }.map { library.displayName(for: $0) } ?? ReadingSettings.systemFontLabel
-        return Button { showingTypefaces = true } label: { menuLabel("字体", selected) }
-            .buttonStyle(.plain).accessibilityLabel("字体").accessibilityValue(selected)
-            .accessibilityHint("选择正文字体，或管理本机字体")
-    }
-
-    // One page within the existing typography footprint. There is no interim
-    // options popover to dismiss before opening Files or the font library.
-    private var fontPicker: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button { showingTypefaces = false } label: {
-                    Label("排版", systemImage: "chevron.left").frame(minHeight: 44)
-                }
-                .accessibilityLabel("返回排版")
-                Spacer()
-                Text("正文字体").font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer()
-                if let done { Button("完成", action: done).frame(minWidth: 44, minHeight: 44) }
-                else { Color.clear.frame(width: 44, height: 1).accessibilityHidden(true) }
-            }
-            FolioDivider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 5) {
-                    fontChoice(ReadingSettings.systemFontLabel, key: ReadingSettings.systemFontName)
-                    ForEach(bodyFonts) { face in
-                        fontChoice(library.displayName(for: face), key: face.name)
-                    }
-                    if bodyFonts.isEmpty {
-                        Text("尚无导入的正文字体。章题和页眉专用字体不会出现在这里。")
-                            .font(.footnote).foregroundStyle(FolioColors.secondaryInk)
-                            .fixedSize(horizontal: false, vertical: true).padding(.bottom, 5)
-                    }
-                    FolioDivider()
-                    Button(action: importFont) { fontAction("导入字体文件", symbol: "plus") }
-                    Button(action: manageFonts) { fontAction("管理已导入字体", symbol: "textformat") }
-                }
-                .padding(.horizontal, 4)
-            }
+    private func prepareReview() async {
+        guard let board = FolioQA.board, !initializedReview, bookOnly != nil else { return }
+        initializedReview = true
+        switch board {
+        case "G1": section = .paragraph
+        case "G2": section = .page
+        case "G3": page = .scope
+        case "G4": page = .typefaces
+        case "L1": page = .textDetails
+        case "M2": page = .paragraphDetails
+        case "J3":
+            // Exercise the same confirmation action as a user switching scopes.
+            await Task.yield()
+            confirmDefaultScope()
+        default: break
         }
-        .padding(.horizontal, 16)
-        .foregroundStyle(FolioColors.ink)
-        .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
-        .buttonStyle(.plain)
-        .accessibilityAction(.escape) { showingTypefaces = false }
-    }
-
-    private func fontChoice(_ title: String, key: String) -> some View {
-        let selected = draft.fontName == key
-        return Button {
-            immediate($draft.fontName).wrappedValue = key
-            showingTypefaces = false
-        } label: {
-            HStack {
-                Text(title).multilineTextAlignment(.leading)
-                Spacer(minLength: 8)
-                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
-            }
-            .frame(maxWidth: .infinity, minHeight: 46).contentShape(Rectangle())
-        }.accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityIdentifier("fonts.choose.\(key)")
-    }
-
-    private func fontAction(_ title: String, symbol: String) -> some View {
-        HStack { Label(title, systemImage: symbol); Spacer() }
-            .frame(maxWidth: .infinity, minHeight: 46).contentShape(Rectangle())
-    }
-
-    private func menuLabel(_ name: String, _ value: String) -> some View {
-        HStack(spacing: 6) {
-            Text(name)
-            Spacer(minLength: 6)
-            Text(value).lineLimit(1)
-            Image(systemName: "chevron.down").font(.caption2).accessibilityHidden(true)
-        }
-        .foregroundStyle(FolioColors.ink)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
     }
 }
 

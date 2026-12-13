@@ -1,0 +1,2 @@
+# Preserve the upstream licenses byte-for-byte; their SHA-256 is checked at build and in the IPA.
+Folio/Typography/*-OFL.txt -text -whitespace

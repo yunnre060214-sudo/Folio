@@ -68,21 +68,3 @@ struct CrossPageSelection {
         return source.substring(with: range)
     }
 }
-
-struct ReadingNavigationControls: View {
-    @AppStorage("folio.pageTurnStyle") private var style = PageTurnStyle.defaultStyle
-    @AppStorage("folio.pageTapZone") private var tapZone = PageTapZone.edges
-    @AppStorage("folio.pageTurnHaptics") private var haptics = false
-
-    var body: some View {
-        SettingsGroup(title: "翻页", detail: tapZone.instructions) {
-            SettingsChoice(title: "翻页动画", values: PageTurnStyle.allCases, selection: $style, label: \.rawValue)
-            SettingsRule()
-            SettingsChoice(title: "点按翻页", values: PageTapZone.allCases, selection: $tapZone, label: \.rawValue)
-            SettingsRule()
-            Toggle("翻页触感", isOn: $haptics)
-                .tint(FolioColors.toggle)
-                .settingsRow()
-        }
-    }
-}

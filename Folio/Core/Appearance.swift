@@ -42,7 +42,7 @@ struct AppearanceSettings: Codable, Equatable {
 
         func paper(for scheme: ColorScheme) -> ReadingSettings.Paper {
             switch self {
-            case .appearance: return scheme == .dark ? .dark : .white
+            case .appearance: return scheme == .dark ? .folioNight : .folioDay
             case .white: return .white
             case .cream: return .cream
             case .sage: return .sage

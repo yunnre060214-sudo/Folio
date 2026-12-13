@@ -19,6 +19,8 @@ final class ReaderMarksUITests: XCTestCase {
         XCTAssertTrue(app.buttons["marks.jump." + one].label.contains("书签 1"))
         XCTAssertTrue(app.buttons["marks.jump." + two].label.contains("书签 2"))
         app.buttons["marks.detail." + one].tap()
+        let viewDetails = app.buttons["查看详情"]
+        XCTAssertTrue(viewDetails.waitForExistence(timeout: 4)); viewDetails.tap()
         XCTAssertTrue(app.staticTexts["此记录没有摘录。"].exists)
         app.buttons["删除书签"].tap()
         app.buttons["删除"].tap()
@@ -26,6 +28,7 @@ final class ReaderMarksUITests: XCTestCase {
         XCTAssertTrue(second.waitForExistence(timeout: 5)); XCTAssertFalse(app.buttons["marks.jump." + one].exists)
         app.buttons["查看全部记录"].tap()
         app.buttons["marks.detail." + note].tap()
+        XCTAssertTrue(viewDetails.waitForExistence(timeout: 4)); viewDetails.tap()
         app.buttons["marks.edit"].tap()
         let field = app.textViews["note.text"]
         XCTAssertTrue(field.waitForExistence(timeout: 6)); field.tap(); field.typeText(" draft")

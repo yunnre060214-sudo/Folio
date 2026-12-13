@@ -87,14 +87,8 @@ struct Reader: View {
     }
 
     private enum ChapterEdit {
-        case split(Int), rename(Int), merge(Int)
-        var title: String {
-            switch self {
-            case .split: return "在此分章"
-            case .rename: return "修改章节标题"
-            case .merge: return "并入上一章"
-            }
-        }
+        case split(Int)
+        var title: String { "在此分章" }
     }
 
     @EnvironmentObject private var library: Library
@@ -102,7 +96,6 @@ struct Reader: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @ScaledMetric(relativeTo: .caption) private var footerType: CGFloat = 12
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("folio.pageTurnStyle") private var turnStyle = PageTurnStyle.defaultStyle
@@ -122,8 +115,14 @@ struct Reader: View {
     @State private var selection = false
     @State private var selectionSnapshot: NSRange?
     @State private var selectionEpoch = 0
+    @State private var selectionBounds: CGRect?
+    @State private var nativeShare: String?
+    @State private var crossStartPage: Int?
+    @State private var crossEndPage: Int?
     @State private var crossPageSelection: CrossPageSelection?
     @State private var bookmarkPull: CGFloat = 0
+    @State private var bookmarkNotice: BookmarkChange?
+    @State private var bookmarkNoticeID = UUID()
     @State private var formatted = false
     @State private var richPage = 0
     @State private var richTotal = 0
@@ -132,11 +131,19 @@ struct Reader: View {
     @State private var richCommand: RichMarkupView.Command?
     @State private var richFailed = false
     @State private var richType = false
+    @State private var richMenu = false
+    @State private var richGeneration = 0
     @State private var richLink: URL?
     @State private var pendingRichAnchor: Int?
     @Environment(\.openURL) private var openExternal
-    @Environment(\.folioOptions) private var richOptions
     @State private var panel: Panel?
+    @State private var compactPanel: Panel?
+    @State private var readerFontImportFailure: String?
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var appliedReviewRoute = false
+    @State private var heldReviewSelection: NSRange?
+    @State private var reviewDelayedLayout: UUID?
+    #endif
     @State private var focusedBookmarks: Set<UUID>?
     @State private var markDraft: MarkDraft?
     @State private var chapterEdit: ChapterEdit?
@@ -145,6 +152,7 @@ struct Reader: View {
     @State private var typographyOpen = false
     @State private var typographyDraft = ReadingSettings()
     @State private var typographyPreview: Pagination?
+    @State private var typographyScopeConfirmation: SettingsScopeDiscard?
     @State private var importingFont = false
     @State private var managingFonts = false
     @State private var pageMotion = HorizontalPageMotion()
@@ -162,7 +170,7 @@ struct Reader: View {
     private let paginationCache: PaginationCache
     private let content: ReadingContent
     private var source: NSString { content.source }
-    private let toolbarHeight: CGFloat = 50
+    private let toolbarHeight: CGFloat = 60
     private let bookmarkPullThreshold: CGFloat = 64
 
     init(book: Book, content: ReadingContent, cache: PaginationCache, preview: Bool) {
@@ -180,22 +188,63 @@ struct Reader: View {
         self.paginationCache = cache
     }
 
+    private var readerInterventions: some View {
+        let requestedLink = richLink
+        let requestedDiscard = typographyScopeConfirmation
+        return Group { if formatted { richViewport } else { nativeViewport } }
+        .statusBarHidden(hidesStatusBar)
+        .folioModalOverlay(isPresented: $richMenu, title: "阅读菜单", closeTitle: "完成") { richMenuRows }
+        .folioConfirmation(isPresented: Binding(get: { richLink != nil }, set: { if !$0 { richLink = nil } }),
+                           title: "打开外部链接？",
+                           detail: requestedLink.map { "即将在浏览器中访问 \($0.host ?? $0.absoluteString)，离开 Folio 前请核对网址。" } ?? "",
+                           confirm: "在浏览器中打开", destructive: false,
+                           confirmationTitleID: FolioQA.isBoard("I4") ? "review.I4" : nil) {
+            if let requestedLink { openExternal(requestedLink) }
+            richLink = nil
+        }
+        .folioConfirmation(isPresented: Binding(get: { typographyScopeConfirmation != nil },
+                                               set: { if !$0 { typographyScopeConfirmation = nil } }),
+                           title: "舍弃本书排版？",
+                           detail: requestedDiscard?.detail ?? "",
+                           confirm: "舍弃本书排版") {
+            typographyScopeConfirmation = nil
+            requestedDiscard?.action()
+        }
+        .folioModalOverlay(isPresented: Binding(get: { chapterEdit != nil }, set: { if !$0 { chapterEdit = nil } }),
+                           title: chapterEdit?.title ?? "章节", closeTitle: "取消",
+                           onClose: { clearCapturedSelection() }) { chapterEditRows }
+        .sheet(isPresented: Binding(get: { nativeShare != nil }, set: { if !$0 { nativeShare = nil } })) {
+            if let nativeShare { ReaderShareSheet(text: nativeShare) }
+        }
+    }
+
     var body: some View {
-        Group { if formatted { richViewport } else { nativeViewport } }
-        .sheet(isPresented: $richType) { richTypography }
-        .alert("打开外部链接？", isPresented: Binding(get: { richLink != nil }, set: { if !$0 { richLink = nil } }), presenting: richLink) { url in
-            Button("在浏览器中打开") { openExternal(url) }; Button("取消", role: .cancel) {}
-        } message: { url in Text(url.absoluteString) }
+        readerPresentations
+            .folioInterfaceAppearance(library.appearance.interface)
+            .folioErrors(library)
+    }
+
+    private var trackedReader: some View {
+        readerInterventions
+        .task(id: currentPage?.id ?? (richTotal > 0 ? -2 : (formatted ? -3 : -1))) {
+            #if DEBUG && targetEnvironment(simulator)
+            applyReviewRouteIfReady()
+            #endif
+        }
+        .task(id: bookmarkNoticeID) {
+            guard bookmarkNotice != nil, !FolioQA.isBoard("M3") else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) { bookmarkNotice = nil }
+        }
         .onAppear {
             if !didIndexMarks {
                 markIndex = MarkIndex(marks: book.marks, document: document, source: source)
                 didIndexMarks = true
             }
         }
-        .folioInterfaceAppearance(library.appearance.interface)
         .task(id: searchMatch) {
             guard let match = searchMatch else { return }
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            do { try await Task.sleep(for: .seconds(FolioQA.isBoard("D3") ? 30 : 5)) } catch { return }
             if !Task.isCancelled, searchMatch == match { searchMatch = nil }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -233,6 +282,10 @@ struct Reader: View {
             // jump/reflow running so a memory warning cannot strand it behind a spinner.
             if navigation == nil { resetPaging() }
         }
+    }
+
+    private var readerPresentations: some View {
+        trackedReader
         .fileImporter(isPresented: $importingFont, allowedContentTypes: [
             UTType(filenameExtension: "ttf") ?? .font,
             UTType(filenameExtension: "otf") ?? .font
@@ -241,44 +294,48 @@ struct Reader: View {
             if old.contains(where: { !new.contains($0) }) { paginationCache.purgeLayouts() }
             if typographyOpen { typographyDraft = library.typographyWithAvailableFont(typographyDraft) }
         }
-        .sheet(isPresented: $managingFonts) {
+        .fullScreenCover(isPresented: $managingFonts, onDismiss: { readerFontImportFailure = nil }) {
             NavigationStack {
-                ImportedFontsPanel()
+                ImportedFontsPanel(initialFailure: readerFontImportFailure, didImport: adoptReadingFont)
                     .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
+                        ToolbarItem(placement: .cancellationAction) {
                             Button("完成") { managingFonts = false }.accessibilityIdentifier("fonts.manage.done")
                         }
                     }
             }
             .folioOptionHost()
+            .statusBarHidden(false)
         }
-        .sheet(item: $panel, onDismiss: {
-            if let pendingNote {
-                markDraft = MarkDraft(mark: pendingNote, existing: true)
-                self.pendingNote = nil
-            }
-        }) { panel in
-            panelContent(panel)
+        .fullScreenCover(item: $panel, onDismiss: openPendingNote) { target in
+            panelContent(target)
                 .folioOptionHost()
+                .statusBarHidden(false)
         }
-        .sheet(item: $markDraft) { draft in
-            NoteEditor(mark: draft.mark) { saveMark($0, updating: draft.existing) }
+        .sheet(item: $compactPanel, onDismiss: openPendingNote) { target in
+            panelContent(target)
                 .folioOptionHost()
+                .presentationCornerRadius(24)
+                .presentationDragIndicator(.visible)
         }
-        .alert(chapterEdit?.title ?? "章节", isPresented: Binding(
-            get: { chapterEdit != nil }, set: { if !$0 { chapterEdit = nil } }
-        )) {
-            if case .merge? = chapterEdit {
-                Button("合并") { applyChapterEdit() }
-            } else {
-                TextField("章节标题", text: $chapterName)
-                Button("保存") { applyChapterEdit() }
-            }
-            Button("取消", role: .cancel) { chapterEdit = nil }
-        } message: {
-            if case .merge? = chapterEdit { Text("合并会将本章正文接到上一章末尾。") }
+        .fullScreenCover(item: $markDraft) { draft in
+            NoteEditor(mark: draft.mark,
+                       chapterTitle: markIndex.rows.first(where: { $0.id == draft.id })?.chapter
+                           ?? document.chapters[chapterIndex].displayTitle) { saveMark($0, updating: draft.existing) }
+                .folioOptionHost()
+                .statusBarHidden(false)
         }
-        .folioErrors(library)
+    }
+
+    private var hidesStatusBar: Bool {
+        if formatted { return !richFailed }
+        return !controls && panel == nil && markDraft == nil
+    }
+
+    private func openPendingNote() {
+        if let pendingNote {
+            markDraft = MarkDraft(mark: pendingNote, existing: true)
+            self.pendingNote = nil
+        }
     }
 
     private var nativeViewport: some View {
@@ -292,7 +349,7 @@ struct Reader: View {
             )
             let geometry = PageGeometry(width: proxy.size.width, height: proxy.size.height,
                                         topInset: proxy.safeAreaInsets.top, bottomInset: proxy.safeAreaInsets.bottom,
-                                        settings: settings, footerSpace: 55, editorialFaces: library.editorialFaces)
+                                        settings: settings, footerSpace: 55, editorialFaces: library.editorialFaces, folioChrome: true)
             let layout = LayoutRequest(geometry: geometry, editing: editingTypography, navigation: navigation,
                                        attempt: layoutAttempt, documentRevision: documentRevision, active: scenePhase == .active)
             let preload = preloadRequest(geometry: geometry, editing: editingTypography)
@@ -305,23 +362,64 @@ struct Reader: View {
                 .overlay(alignment: .top) {
                     if (controls || pagination == nil) && !editingTypography { topBar.transition(.opacity) }
                 }
-                .overlay(alignment: .topTrailing) { bookmarkPullIndicator }
+                .overlay(alignment: .top) { bookmarkPullIndicator }
+                .overlay(alignment: .topTrailing) {
+                    if !controls && compactPanel == nil && bookmarkOnPage != nil && bookmarkPull == 0 {
+                        Button(action: toggleBookmark) {
+                            Image(systemName: "bookmark")
+                                .font(.system(size: 21, weight: .medium))
+                                .foregroundStyle(Color(uiColor: ReaderOverlayPalette.warning(on: paper)))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 15)
+                        .padding(.top, geometry.runningHeaderTop + 30)
+                        .accessibilityLabel(bookmarksOnPage.count > 1 ? "管理本页书签" : "移除本页书签")
+                        .accessibilityIdentifier("reader.pageBookmark")
+                    }
+                }
                 .overlay {
                     if pagination == nil && failedLayout == nil { ProgressView().accessibilityLabel("正在排版") }
+                }
+                .overlay(alignment: .top) {
+                    if let snapshot = selectionSnapshot, !editingTypography, panel == nil, compactPanel == nil,
+                       markDraft == nil, crossPageSelection == nil, chapterEdit == nil {
+                        selectionActions(snapshot)
+                            .padding(.top, selectionToolbarY(in: geometry))
+                    }
                 }
                 .overlay(alignment: .bottom) {
                     if let failedLayout, !editingTypography {
                         layoutRetryBar(failedLayout)
                     } else if crossPageSelection != nil {
                         crossPageBar
-                    } else if let snapshot = selectionSnapshot, !editingTypography, panel == nil, markDraft == nil {
-                        selectionActions(snapshot)
+                            .frame(maxHeight: typeSize.isAccessibilitySize ? min(430, geometry.height * 0.57) : nil)
                     } else if editingTypography {
                         typographyPanel
                             .frame(height: panelHeight)
+                            .opacity(typographyScopeConfirmation == nil ? 1 : 0)
+                            .accessibilityHidden(typographyScopeConfirmation != nil)
+                            .allowsHitTesting(typographyScopeConfirmation == nil)
                             .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
                     } else if controls {
                         bottomBar
+                    } else if let notice = bookmarkNotice {
+                        ReaderPill(text: notice.announcement)
+                            .accessibilityIdentifier(FolioQA.isBoard("M3") ? "review.M3" : "reader.bookmark.notice")
+                            .padding(.bottom, 58)
+                            .allowsHitTesting(false)
+                    } else if waitingForReaderLayout(geometry) {
+                        ReaderTransientLayoutPill().padding(.bottom, 55)
+                    } else if positionBeforeJump != nil {
+                        returnBar(paper: paper).padding(.bottom, 48)
+                    } else if book.format == .md && pagination != nil && selectionSnapshot == nil {
+                        Button("显示 Markdown 排版") { setFormatted(true) }
+                            .buttonStyle(FolioPrimaryButtonStyle())
+                            .frame(maxWidth: 248)
+                            .padding(.horizontal, FolioDesign.inset)
+                            .padding(.bottom, 56)
+                            .accessibilityIdentifier(FolioQA.isBoard("I3") ? "review.I3" : "rich.enable")
                     }
                 }
                 .background(Color(uiColor: paper.background).ignoresSafeArea())
@@ -368,7 +466,8 @@ struct Reader: View {
                 (index == 0 && NSIntersectionRange($0, headingRange).length > 0) ? $0 : nil
             }
             let selectingAcrossPages = crossPageSelection != nil
-            let selectedRange = crossPageSelection.map { NSIntersectionRange($0.range, range) }
+            let selectedRange = (crossPageSelection?.range ?? (chapterEdit != nil ? selectionSnapshot : nil))
+                .map { NSIntersectionRange($0, range) }
                 .flatMap { $0.length > 0 ? $0 : nil }
             let showsCaption = !controls
             return ReadingSurfacePage(id: preview ? Int.min : item.id, slot: item.number,
@@ -399,8 +498,7 @@ struct Reader: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overlay {
             if !controls && !editing && !preview && crossPageSelection == nil, let currentPage {
-                pageFooter(currentPage.layout, index: currentPage.index, paper: paper,
-                           waiting: navigation != nil || currentPage.layout.geometry != geometry)
+                pageFooter(currentPage.layout, index: currentPage.index, paper: paper)
             }
         }
     }
@@ -419,8 +517,16 @@ struct Reader: View {
         let bodySize = CGSize(width: geometry.bodyWidth, height: pagination.bottom - bodyTop)
         let isActive = { self.pagination?.id == pagination.id && self.pageIndex == index && !self.typographyOpen }
         return ZStack(alignment: .topLeading) {
+            if showsCaption {
+                ReaderRunningHeader(book: book.title,
+                                    detail: book.format == .md ? "Markdown 原文" : chapter.displayTitle,
+                                    font: Font(geometry.runningTitleFont).weight(.regular),
+                                    ink: Color(uiColor: paper.secondaryInk(increasedContrast: contrast == .increased)))
+                    .frame(width: geometry.bodyWidth, alignment: .leading)
+                    .offset(x: geometry.leftMargin, y: geometry.runningHeaderTop)
+            }
             if index == 0 && chapter.opensPage {
-                chapterHeader(chapter, geometry: geometry, opening: pagination.opening)
+                chapterHeader(chapter, geometry: geometry, opening: pagination.opening, paper: paper)
                     .overlay(alignment: .bottomLeading) {
                         if let searchMatch, NSIntersectionRange(searchMatch, NSRange(location: chapter.start,
                             length: chapter.bodyStart - chapter.start)).length > 0 {
@@ -430,13 +536,7 @@ struct Reader: View {
                     .frame(width: geometry.bodyWidth, alignment: .leading)
                     .offset(x: geometry.leftMargin, y: pagination.opening.headerY)
                     .accessibilityAddTraits(.isHeader)
-            } else if showsCaption {
-                Text(chapter.displayTitle)
-                    .font(Font(geometry.runningTitleFont))
-                    .lineLimit(1)
-                    .frame(width: geometry.bodyWidth, alignment: .leading)
-                    .foregroundStyle(Color(uiColor: paper.secondaryInk(increasedContrast: contrast == .increased)))
-                    .offset(x: geometry.leftMargin, y: geometry.runningHeaderTop)
+                    .accessibilityIdentifier(FolioQA.isBoard("I6") ? "review.I6" : "reader.chapterOpening")
             }
             PageText(pagination: pagination, index: index, marks: marks,
                      size: bodySize, paper: paper, increasedContrast: contrast == .increased, searchMatch: searchMatch,
@@ -462,6 +562,7 @@ struct Reader: View {
                          guard isActive(), navigation == nil, landingPage == nil else { return }
                          pagingTouch?.selectedEndpoint = true
                          crossPageSelection?.endpoint = pagination.sourceSelection(on: index, range: range)
+                         crossEndPage = index + 1
                      },
                      selectionChanged: { selected in
                          if isActive(), crossPageSelection == nil {
@@ -473,14 +574,21 @@ struct Reader: View {
                                  if selectionSnapshot != nil {
                                      selectionSnapshot = pagination.sourceSelection(on: index, range: selected)
                                  }
+                             } else if selectionSnapshot != nil, chapterEdit == nil, initialReviewSelection == nil {
+                                 selectionSnapshot = nil
+                                 selectionBounds = nil
                              }
                          }
-                     }, captureStart: { local in
+                     }, captureStart: { local, bounds in
                          guard isActive(), navigation == nil, landingPage == nil, crossPageSelection == nil else { return }
                          pagingTouch?.ownedByTextSelection = true
                          selectionSnapshot = pagination.sourceSelection(on: index, range: local)
+                         selectionBounds = bounds?.offsetBy(dx: geometry.leftMargin, dy: bodyTop)
                          controls = false
-                     })
+                     }, reportSelectionBounds: { bounds in
+                         guard isActive(), !selectingAcrossPages else { return }
+                         selectionBounds = bounds?.offsetBy(dx: geometry.leftMargin, dy: bodyTop)
+                     }, initialReviewRange: isActive() ? initialReviewSelection : nil)
                 .frame(width: bodySize.width, height: bodySize.height)
                 .offset(x: geometry.leftMargin, y: bodyTop)
         }
@@ -489,56 +597,53 @@ struct Reader: View {
         .accessibilityAction(named: Text("上一页")) { if isActive() { turn(-1) } }
     }
 
-    private func pageFooter(_ pagination: Pagination, index: Int, paper: ReadingSettings.Paper, waiting: Bool) -> some View {
+    private func pageFooter(_ pagination: Pagination, index: Int, paper: ReadingSettings.Paper) -> some View {
         let progress = book.progress.formatted(.percent.precision(.fractionLength(0)))
+        let pages = "\(index + 1)/\(pagination.pages.count)"
         return HStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Text(progress)
-                    .accessibilityLabel("全书进度 \(progress)")
-                    .accessibilityIdentifier("reader.progress")
-                    .fixedSize()
-                if bookmarkOnPage != nil {
-                    Button(action: toggleBookmark) {
-                        Image(systemName: "bookmark.fill").frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(bookmarksOnPage.count > 1 ? "管理本页书签" : "移除本页书签")
-                    .accessibilityIdentifier("reader.pageBookmark")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if waiting {
-                ReaderLayoutWait()
-            } else if positionBeforeJump != nil {
-                returnBar(paper: paper)
-            }
-            Text("\(index + 1) / \(pagination.pages.count)")
+            Text(progress)
+                .accessibilityLabel("全书进度 \(progress)")
+                .accessibilityIdentifier("reader.progress")
+            Spacer()
+            Text(pages)
                 .accessibilityLabel("本章第 \(index + 1) 页，共 \(pagination.pages.count) 页")
                 .accessibilityValue("\(index + 1) / \(pagination.pages.count)")
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .accessibilityIdentifier("reader.chapterPage")
-            .frame(maxWidth: .infinity, alignment: .trailing)
+                .accessibilityIdentifier("reader.chapterPage")
         }
-        .font(.system(size: min(18, footerType)).monospacedDigit())
+        .lineLimit(1)
+        .font(.folioNumber(13, .semibold))
         .foregroundStyle(Color(uiColor: paper.secondaryInk(increasedContrast: contrast == .increased)))
-        // Footer anchors never change when a bookmark or return action appears.
         .padding(.leading, pagination.geometry.leftMargin)
         .padding(.trailing, pagination.geometry.rightMargin)
         .frame(height: 44)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(FolioQA.isBoard("A2") ? "review.A2" : FolioQA.isBoard("A6") ? "review.A6" : "reader.footer")
+        .allowsHitTesting(false)
     }
 
-    private func chapterHeader(_ chapter: Chapter, geometry: PageGeometry, opening: PageGeometry.Opening) -> some View {
+    private func chapterHeader(_ chapter: Chapter, geometry: PageGeometry, opening: PageGeometry.Opening,
+                               paper: ReadingSettings.Paper) -> some View {
         VStack(alignment: .leading, spacing: opening.gap) {
             if !chapter.number.isEmpty {
-                Text(chapter.number).font(Font(geometry.numberFont)).lineLimit(1)
+                Text(chapter.number)
+                    .font(Font(geometry.numberFont)).lineLimit(1)
+                    .foregroundStyle(Color(uiColor: ReaderOverlayPalette.accent(on: paper)))
             }
             if !chapter.openingTitle.isEmpty {
                 Text(chapter.openingTitle)
                     .font(Font(geometry.titleFont))
                     .lineSpacing(ReaderChapterTypography.titleLineSpacing)
                     .lineLimit(opening.titleLines)
+                    .overlay(alignment: .bottomLeading) {
+                        if geometry.height >= 440 {
+                            Rectangle()
+                                .fill(Color(uiColor: ReaderOverlayPalette.warning(on: paper)))
+                                .frame(width: 29, height: 2)
+                                .offset(y: 28)
+                                .allowsHitTesting(false)
+                        }
+                    }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -547,56 +652,65 @@ struct Reader: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 8) {
-            Button { dismiss() } label: {
-                Label("书架", systemImage: "chevron.left").labelStyle(.titleAndIcon).font(.system(size: 15, weight: .medium))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
+        ZStack {
             Text(book.title)
-                .font(.system(size: 14))
-                .foregroundStyle(FolioColors.ink)
+                .font(.folioSerif(16, .semibold))
                 .lineLimit(1)
+                .padding(.horizontal, 106)
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
-            if book.format != .epub {
-                Button { setFormatted(true) } label: { FolioIcon("textformat") }
-                    .accessibilityLabel("显示 Markdown 排版").accessibilityIdentifier("rich.enable")
+            HStack(spacing: 2) {
+                Button { dismiss() } label: {
+                    Label("书架", systemImage: "chevron.left")
+                        .font(.folio(15, .medium))
+                        .labelStyle(.titleAndIcon)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                Spacer()
+                Button(action: toggleBookmark) {
+                    FolioIcon(bookmarkOnPage == nil ? "bookmark" : "bookmark.fill")
+                }
+                .accessibilityLabel(bookmarkOnPage == nil ? "添加书签" : (bookmarksOnPage.count > 1 ? "管理本页书签" : "移除书签"))
+                .disabled(pagination == nil)
+                Button { open(.settings) } label: { FolioIcon("gearshape") }
+                    .accessibilityLabel("阅读偏好")
             }
-            Button { open(.settings) } label: { FolioIcon("gearshape") }
-                .accessibilityLabel("阅读偏好")
-            Button(action: toggleBookmark) {
-                FolioIcon(bookmarkOnPage == nil ? "bookmark" : "bookmark.fill")
-            }
-            .accessibilityLabel(bookmarkOnPage == nil ? "添加书签" : (bookmarksOnPage.count > 1 ? "管理本页书签" : "移除书签"))
-            .disabled(pagination == nil)
         }
-        .padding(.horizontal, 16)
-        .frame(height: 52)
-        .background(FolioColors.paper)
-        .overlay(alignment: .bottom) { ReaderChromeRule() }
+        .buttonStyle(.plain)
+        .foregroundStyle(FolioColors.ink)
+        .padding(.horizontal, 14)
+        .frame(height: 46)
+        .background(FolioColors.paper.ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) { FolioDivider().padding(.horizontal, FolioDesign.inset) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(FolioQA.isBoard("A3") ? "review.A3" : "reader.topBar")
     }
 
     private var bottomBar: some View {
         HStack(spacing: 0) {
             dockButton(.contents) { open(.directory) }
             dockButton(.search) { open(.search) }
-            dockButton(.typography) {
-                cancelTransientPaging()
-                withAnimation(typographyAnimation) {
-                    typographyDraft = activeSettings
-                    typographyOpen = true
-                    selection = false
-                }
-            }
+            dockButton(.typography) { openTypography() }
             dockButton(.marks) { open(.marks) }
             dockButton(.progress) { open(.progress) }
         }
         .foregroundStyle(FolioColors.ink)
-        .padding(.horizontal, 17)
+        .padding(.horizontal, 24)
         .frame(height: toolbarHeight)
+        .padding(.top, 18)
+        .padding(.bottom, 12)
         .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) { ReaderChromeRule() }
+        .overlay(alignment: .top) { FolioDivider() }
+    }
+
+    private func openTypography() {
+        cancelTransientPaging()
+        withAnimation(typographyAnimation) {
+            typographyDraft = activeSettings
+            typographyOpen = true
+            selection = false
+        }
     }
 
     private func dockButton(_ icon: ReaderDockSymbol, action: @escaping () -> Void) -> some View {
@@ -635,9 +749,26 @@ struct Reader: View {
         .overlay(alignment: .top) { ReaderChromeRule() }
     }
 
+    private var initialReviewSelection: NSRange? {
+        #if DEBUG && targetEnvironment(simulator)
+        return heldReviewSelection
+        #else
+        return nil
+        #endif
+    }
+
+    private func waitingForReaderLayout(_ geometry: PageGeometry) -> Bool {
+        guard let page = currentPage, selectionSnapshot == nil else { return false }
+        return navigation != nil || page.layout.geometry != geometry
+    }
+
     private func clearCapturedSelection() {
         selectionSnapshot = nil
+        selectionBounds = nil
         selection = false
+        #if DEBUG && targetEnvironment(simulator)
+        heldReviewSelection = nil
+        #endif
         selectionEpoch &+= 1
     }
 
@@ -645,81 +776,185 @@ struct Reader: View {
         guard span.length > 0 else { return }
         clearCapturedSelection()
         controls = false
+        crossStartPage = pageIndex + 1
+        crossEndPage = nil
         crossPageSelection = CrossPageSelection(anchor: span)
     }
 
+    private func selectionToolbarY(in geometry: PageGeometry) -> CGFloat {
+        guard let selectionBounds else { return max(0, geometry.height * 0.28) }
+        let stripHeight: CGFloat = typeSize.isAccessibilitySize ? 64 : 55
+        let above = selectionBounds.minY - stripHeight - 18
+        if above > 0 { return above }
+        return max(0, min(geometry.height - stripHeight, selectionBounds.maxY + 12))
+    }
+
     private func selectionActions(_ span: NSRange) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
+            crossAction("复制", id: "start.copy") {
+                if let text = readableSelection(span) { UIPasteboard.general.string = text }
+                clearCapturedSelection()
+            }
+            .accessibilityHint("也可使用共享所选文字操作")
+            .accessibilityAction(named: Text("分享")) { shareSelection(span) }
+            .simultaneousGesture(LongPressGesture().onEnded { _ in shareSelection(span) })
             crossAction("划线", id: "start.highlight") { clearCapturedSelection(); makeMark(.highlight, range: span) }
             crossAction("笔记", id: "start.note") { clearCapturedSelection(); makeMark(.note, range: span) }
             crossAction("跨页选择", id: "start.extend") { beginCross(span) }
-            Button { clearCapturedSelection() } label: { FolioIcon("xmark") }.accessibilityLabel("取消选区")
+            if book.format != .epub {
+                crossAction("分章", id: "start.split") { prepareSplit(at: span.location) }
+                    .accessibilityLabel("在此分章")
+                    .accessibilityHint("撤销或保存之前不会修改原文")
+            } else {
+                crossAction("分享", id: "start.share") { shareSelection(span) }
+            }
         }
-        .buttonStyle(.plain).foregroundStyle(FolioColors.ink)
-        .padding(.horizontal, 12)
-        .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) { ReaderChromeRule() }
+        .frame(minHeight: 55)
+        .buttonStyle(.plain)
+        .foregroundStyle(FolioColors.onAccent)
+        .background(FolioColors.ink, in: RoundedRectangle(cornerRadius: 15))
+        .padding(.horizontal, 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(FolioQA.isBoard("F1") ? "review.F1" : "reader.selection")
+        .accessibilityAction(named: Text("分享所选文字")) { shareSelection(span) }
+        .accessibilityAction(.escape) { clearCapturedSelection() }
+    }
+
+    private func readableSelection(_ span: NSRange) -> String? {
+        guard span.location >= 0, span.length > 0, NSMaxRange(span) <= source.length else { return nil }
+        return source.substring(with: span)
+    }
+
+    private func shareSelection(_ span: NSRange) {
+        if let text = readableSelection(span) { nativeShare = text }
+        clearCapturedSelection()
+    }
+
+    private func prepareSplit(at offset: Int) {
+        // Preserve the actual selected range beneath the opaque split form.
+        chapterName = ""
+        chapterEdit = .split(offset)
+    }
+
+    @ViewBuilder private var chapterEditRows: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            if case .split(let offset) = chapterEdit {
+                Text("新章节标题")
+                    .font(.folio(14))
+                    .foregroundStyle(FolioColors.secondaryInk)
+                TextField("新章节标题", text: $chapterName)
+                    .font(.folio(16))
+                    .padding(14)
+                    .background(FolioColors.panel, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10).strokeBorder(FolioColors.rule)
+                    }
+                    .accessibilityIdentifier("reader.split.title")
+                if let span = selectionSnapshot, let text = readableSelection(span) {
+                    Text("新章将从「\(text.trimmingCharacters(in: .whitespacesAndNewlines))」开始。")
+                        .font(.folio(14))
+                        .foregroundStyle(FolioColors.secondaryInk)
+                        .lineLimit(2)
+                }
+                Button("保存新章节") { applyChapterEdit() }
+                    .buttonStyle(FolioPrimaryButtonStyle())
+                    .frame(maxWidth: .infinity)
+                    .disabled(!canSplit(at: offset))
+                    .padding(.top, 20)
+                    .accessibilityIdentifier(FolioQA.isBoard("F3") ? "review.F3" : "reader.split.save")
+            }
+        }
+        .padding(.horizontal, FolioDesign.inset)
+        .padding(.bottom, 12)
+    }
+
+    private func canSplit(at offset: Int) -> Bool {
+        let index = document.index(containing: offset)
+        return offset > document.chapters[index].bodyStart && offset < NSMaxRange(document.bodyRange(at: index, in: source))
     }
 
     private var crossPageBar: some View {
-        VStack(spacing: 0) {
+        ReaderInlineTray(title: crossPageSelection?.endpoint == nil ? "跨页选择" : "跨页摘录",
+                         closeTitle: "取消", closeLabel: "取消跨页选择", close: { crossPageSelection = nil }) {
             if let pick = crossPageSelection {
-                let start = endpointLabel(pick.anchor)
-                let end = pick.endpoint.map(endpointLabel)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(end.map { "起点 " + start + "　终点 " + $0 } ?? ("起点 " + start + "　翻页后长按终点"))
-                        .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                let startPage = crossStartPage ?? pageIndex + 1
+                let endPage = crossEndPage ?? pageIndex + 1
+                HStack(spacing: 8) {
+                    Text(crossPageDescription(pick, startPage: startPage, endPage: endPage))
+                        .font(.folio(14, pick.endpoint == nil ? .regular : .medium))
+                        .foregroundStyle(pick.endpoint == nil ? FolioColors.secondaryInk : FolioColors.accent)
                         .accessibilityIdentifier("cross.status")
+                    Spacer(minLength: 0)
                     if let pagination {
                         let label = "\(pageIndex + 1) / \(pagination.pages.count)"
-                        Text(label).monospacedDigit().fixedSize()
+                        Text(label).font(.folioNumber(12)).foregroundStyle(FolioColors.muted)
                             .accessibilityLabel("选区所在页").accessibilityValue(label)
                             .accessibilityIdentifier("cross.chapterPage")
                     }
                 }
-                .font(.caption).padding(.horizontal, 14).padding(.top, 6)
-                HStack(spacing: 0) {
-                    Button { turn(-1) } label: { FolioIcon("chevron.left") }
-                        .accessibilityLabel("选择上一页").disabled(pageIndex == 0 && chapterIndex == 0)
-                    if pick.endpoint != nil {
-                        crossAction("划线", id: "highlight") { finishCrossMark(.highlight) }
-                        crossAction("笔记", id: "note") { finishCrossMark(.note) }
-                        crossAction("复制", id: "copy", action: copyAcrossPages)
-                    } else {
-                        Spacer()
-                        Text("选择终点").font(.subheadline)
-                        Spacer()
+                .padding(.top, 16)
+                if let quote = pick.text(in: source) {
+                    Text(quote.trimmingCharacters(in: .whitespacesAndNewlines))
+                        .font(.folio(16))
+                        .foregroundStyle(FolioColors.secondaryInk)
+                        .lineLimit(3)
+                        .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading)
+                        .padding(.top, 16)
+                    HStack(spacing: 10) {
+                        Button("复制", action: copyAcrossPages)
+                            .buttonStyle(FolioSecondaryButtonStyle())
+                            .accessibilityIdentifier("cross.copy")
+                        Button("划线") { finishCrossMark(.highlight) }
+                            .buttonStyle(FolioSecondaryButtonStyle())
+                            .accessibilityIdentifier("cross.highlight")
+                        Button("写笔记") { finishCrossMark(.note) }
+                            .buttonStyle(FolioPrimaryButtonStyle())
+                            .accessibilityIdentifier("cross.note")
                     }
-                    Button { turn(1) } label: { FolioIcon("chevron.right") }
-                        .accessibilityLabel("选择下一页")
-                        .disabled(pagination?.isComplete == true && pageIndex + 1 == pagination?.pages.count &&
-                                  chapterIndex + 1 == document.chapters.count)
-                    Button { crossPageSelection = nil } label: { FolioIcon("xmark") }
-                        .accessibilityLabel("取消跨页选择")
+                    .padding(.top, 16)
+                    .padding(.bottom, 11)
+                } else {
+                    HStack {
+                        crossTurn(direction: -1).disabled(pageIndex == 0 && chapterIndex == 0)
+                        Spacer()
+                        Text("选择终点").font(.folio(15, .semibold)).foregroundStyle(FolioColors.accent)
+                        Spacer()
+                        crossTurn(direction: 1)
+                            .disabled(pagination?.isComplete == true && pageIndex + 1 == pagination?.pages.count &&
+                                      chapterIndex + 1 == document.chapters.count)
+                    }
+                    .padding(.vertical, 13)
                 }
             }
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(FolioColors.ink)
-        .padding(.horizontal, 6)
-        .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) { ReaderChromeRule() }
+        .accessibilityIdentifier(FolioQA.isBoard("F2") ? "review.F2" : FolioQA.isBoard("L5") ? "review.L5" : "reader.crossPage")
     }
 
-    private func endpointLabel(_ range: NSRange) -> String {
-        let index = document.index(containing: range.location)
-        let chapter = document.chapters[index].displayTitle
-        guard range.location >= 0, range.location < source.length, range.length > 0 else { return chapter }
-        let count = min(8, range.length, source.length - range.location)
-        let preview = source.rangeOfComposedCharacterSequences(for: NSRange(location: range.location, length: count))
-        let sample = source.substring(with: preview).trimmingCharacters(in: .whitespacesAndNewlines)
-        return sample.isEmpty ? chapter : "「" + sample + "」"
+    private func crossPageDescription(_ pick: CrossPageSelection, startPage: Int, endPage: Int) -> String {
+        guard let endpoint = pick.endpoint else { return "起点在第 \(startPage) 页，翻页后长按终点。" }
+        let first = document.index(containing: pick.anchor.location)
+        let last = document.index(containing: endpoint.location)
+        if first == last { return "第 \(startPage) 页至第 \(endPage) 页" }
+        let firstTitle = document.chapters[first].displayTitle
+        let lastTitle = document.chapters[last].displayTitle
+        return "\(firstTitle) · 第 \(startPage) 页 → \(lastTitle) · 第 \(endPage) 页"
+    }
+
+    private func crossTurn(direction: Int) -> some View {
+        Button { turn(direction) } label: {
+            FolioIcon(direction < 0 ? "chevron.left" : "chevron.right")
+                .background(FolioColors.surface, in: Circle())
+        }
+        .accessibilityLabel(direction < 0 ? "选择上一页" : "选择下一页")
     }
 
     private func crossAction(_ title: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+            Text(title).font(.folio(15, .medium))
+                .lineLimit(2)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .accessibilityIdentifier("cross." + id)
     }
@@ -738,27 +973,25 @@ struct Reader: View {
     }
 
     private func returnBar(paper: ReadingSettings.Paper) -> some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 7) {
             Button(action: returnToPreviousPosition) {
-                Label("返回正在读", systemImage: "arrow.uturn.backward")
-                    .font(.system(size: 13, weight: .semibold))
-                    .padding(.leading, 12)
-                    .padding(.trailing, 3)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                ReaderPill(text: "返回正在读")
             }
+            .buttonStyle(.plain)
             .disabled(navigation?.history == .clear)
             Button(action: dismissReturnPoint) {
                 Image(systemName: "xmark")
                     .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color(uiColor: paper.ink))
                     .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    .background(Color(uiColor: paper.ink.withAlphaComponent(0.055)), in: Circle())
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("关闭返回按钮")
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color(uiColor: paper.ink))
-        .background(Color(uiColor: paper.selection), in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(FolioQA.isBoard("D3") ? "review.D3" : "reader.return")
     }
 
     @ViewBuilder
@@ -770,18 +1003,15 @@ struct Reader: View {
                 ? (ready ? "松手移除书签" : "下拉移除书签")
                 : (ready ? "松手添加书签" : "下拉添加书签")
             let multiple = bookmarksOnPage.count > 1
-            Label(multiple ? (ready ? "松手管理本页书签" : "下拉管理本页书签") : instruction, systemImage: existing ? "bookmark.slash" : (ready ? "bookmark.fill" : "bookmark"))
-                .font(.system(size: 13, weight: .medium))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .foregroundStyle(FolioColors.ink)
-                .background(FolioColors.paper, in: Capsule())
-                .overlay { Capsule().strokeBorder(FolioColors.rule) }
+            Rectangle()
+                .fill(FolioColors.selection)
+                .frame(height: 47)
+                .background(FolioColors.selection.ignoresSafeArea(edges: .top))
                 .opacity(min(1, bookmarkPull / 28))
-                .offset(y: reduceMotion ? 0 : min(bookmarkPull * 0.32, 23) - 8)
-                .padding(.trailing, 18)
                 .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(multiple ? (ready ? "松手管理本页书签" : "下拉管理本页书签") : instruction)
+                .accessibilityIdentifier(FolioQA.isBoard("D6") ? "review.D6" : "reader.bookmark.pull")
                 .transition(.opacity)
         }
     }
@@ -794,6 +1024,13 @@ struct Reader: View {
     private func updateLayout(_ request: LayoutRequest) async {
         let geometry = request.geometry
         guard !Task.isCancelled, request.active, geometry.width > 100, geometry.height > 200 else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        if let id = request.navigation?.id, id == reviewDelayedLayout {
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard !Task.isCancelled, navigation?.id == id else { return }
+            reviewDelayedLayout = nil
+        }
+        #endif
         if let failure = failedLayout {
             if request.navigation == nil, !request.editing, failure.attempt == request.attempt,
                failure.documentRevision == request.documentRevision {
@@ -918,6 +1155,8 @@ struct Reader: View {
                 let actual = library.setBookTypographyScope(local, draft: typographyDraft, for: book.id)
                 typographyDraft = actual
             }),
+            bookTitle: book.title,
+            confirmScopeDiscard: { typographyScopeConfirmation = $0 },
             fonts: library.fonts,
             importFont: { importingFont = true },
             manageFonts: { managingFonts = true },
@@ -942,29 +1181,42 @@ struct Reader: View {
 
     private func open(_ target: Panel) {
         focusedBookmarks = nil
+        richMenu = false
+        bookmarkNotice = nil
         if typographyOpen { closeTypography() }
         if selectionSnapshot != nil { clearCapturedSelection() }
         searchMatch = nil
-        panel = target
+        if target == .progress { compactPanel = target } else { panel = target }
+    }
+
+    private func openPageBookmarks() {
+        focusedBookmarks = Set(bookmarksOnPage.map(\.id))
+        if focusedBookmarks?.isEmpty == false { compactPanel = .marks }
+        else { open(.marks) }
     }
 
     private func importReadingFont(_ result: Result<URL, Error>) {
-        do {
-            let face = try library.importFont(result.get())
-            guard EditorialFaces.Role(rawValue: face.name) == nil else { return }
-            var update = activeSettings
-            update.fontName = face.name
-            typographyDraft = update
-            saveTypography()
-        } catch {
-            if (error as NSError).code != NSUserCancelledError { library.error = error.localizedDescription }
+        do { adoptReadingFont(try library.importFont(result.get())) }
+        catch {
+            if (error as NSError).code != NSUserCancelledError {
+                readerFontImportFailure = error.localizedDescription
+                managingFonts = true
+            }
         }
+    }
+
+    private func adoptReadingFont(_ face: FontFace) {
+        guard EditorialFaces.Role(rawValue: face.name) == nil else { return }
+        var update = activeSettings
+        update.fontName = face.name
+        typographyDraft = update
+        saveTypography()
     }
 
     // Only an actual foreground page at rest can count toward read coverage.
     // Navigation, previews, transient swipes, or a panel hiding the page do not count.
     private func settledChapterExposure(geometry: PageGeometry) -> ChapterReadCoverage.Span? {
-        guard scenePhase == .active, !typographyOpen, typographyPreview == nil, panel == nil,
+        guard scenePhase == .active, !typographyOpen, typographyPreview == nil, panel == nil, compactPanel == nil,
               markDraft == nil, chapterEdit == nil, crossPageSelection == nil, selectionSnapshot == nil, !selection, !managingFonts, !importingFont, library.error == nil,
               navigation == nil, landingPage == nil, pagingTouch == nil, displayedRevision == documentRevision,
               let page = currentPage, page.layout.geometry == geometry else { return nil }
@@ -992,7 +1244,7 @@ struct Reader: View {
                            coverage: library.book(book.id)?.chapterReadCoverage, sourceLength: source.length,
                            editable: book.format != .epub,
                            rescanText: book.format == .txt ? document.text : nil,
-                           go: goToChapter, rename: renameChapter, merge: mergeChapter,
+                           go: goToChapter, book: book,
                            update: { chapters in
                                var edited = document
                                edited.chapters = chapters
@@ -1000,7 +1252,7 @@ struct Reader: View {
                            })
         case .marks:
             MarksPanel(index: markIndex, focusedBookmarks: $focusedBookmarks, jump: jump,
-                       edit: { mark in pendingNote = mark; self.panel = nil },
+                       edit: { mark in pendingNote = mark; self.panel = nil; compactPanel = nil },
                        remove: deleteMark)
         case .search:
             SearchPanel(document: document) { hit in
@@ -1011,7 +1263,10 @@ struct Reader: View {
             ProgressPanel(document: document, progress: ReadingProgress(source: source), currentOffset: position,
                           jump: jump)
         case .settings:
-            SettingsPanel(fromReader: true)
+            SettingsPanel(fromReader: true, enableFormattedReading: book.format == .txt && !formatted ? {
+                self.panel = nil
+                setFormatted(true)
+            } : nil)
         }
     }
 
@@ -1163,7 +1418,11 @@ struct Reader: View {
             else if abs(y) >= 9, abs(y) >= abs(x) { touch.axis = .vertical }
         }
         if value.phase == .moved, touch.axis == .vertical, canPullBookmark(touch, width: geometry.width) {
+            let prior = bookmarkPull
             bookmarkPull = min(100, max(0, y))
+            if prior < bookmarkPullThreshold, bookmarkPull >= bookmarkPullThreshold {
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
         }
         guard value.phase != .ended, !preview, !selection, !touch.ownedByTextSelection, !touch.selectedEndpoint, touch.axis == .horizontal,
               slidesWithFinger, currentPage != nil, geometry.width > 0 else { return }
@@ -1238,7 +1497,7 @@ struct Reader: View {
 
     private func canPullBookmark(_ touch: PagingTouch, width: CGFloat) -> Bool {
         !controls && !typographyOpen && !selection && selectionSnapshot == nil && crossPageSelection == nil && navigation == nil &&
-        panel == nil && markDraft == nil && chapterEdit == nil && !importingFont && !managingFonts &&
+        panel == nil && compactPanel == nil && markDraft == nil && chapterEdit == nil && !importingFont && !managingFonts &&
         touch.interruptedPage == nil && currentPage != nil &&
         abs(touch.start - CGFloat(settledPageNumber) * width) < 1
     }
@@ -1359,6 +1618,7 @@ struct Reader: View {
     private func move(to offset: Int, history: Navigation.History, searchMatch: NSRange? = nil) {
         ReadingTrace.signposter.emitEvent("Jump Requested")
         panel = nil
+        compactPanel = nil
         controls = false
         crossPageSelection = nil
         if selectionSnapshot != nil { clearCapturedSelection() }
@@ -1432,8 +1692,7 @@ struct Reader: View {
         // Reflow may bring several distinct bookmarks onto the same physical page.
         // Never remove whichever happens to be first in the inventory.
         if bookmarksOnPage.count > 1 {
-            open(.marks)
-            focusedBookmarks = Set(bookmarksOnPage.map(\.id))
+            openPageBookmarks()
             return
         }
         let change: BookmarkChange
@@ -1446,6 +1705,10 @@ struct Reader: View {
         }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         UIAccessibility.post(notification: .announcement, argument: change.announcement)
+        withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) {
+            bookmarkNoticeID = UUID()
+            bookmarkNotice = change
+        }
     }
 
     @discardableResult
@@ -1505,19 +1768,10 @@ struct Reader: View {
         return true
     }
 
-    private func renameChapter(_ index: Int) {
-        panel = nil
-        chapterName = document.chapters[index].displayTitle
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { chapterEdit = .rename(index) }
-    }
-
-    private func mergeChapter(_ index: Int) {
-        panel = nil
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { chapterEdit = .merge(index) }
-    }
-
     private func applyChapterEdit() {
         guard let chapterEdit else { return }
+        self.chapterEdit = nil
+        defer { clearCapturedSelection() }
         var edited = document
         var nextOffset = position
         let name = chapterName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1531,15 +1785,6 @@ struct Reader: View {
                 edited.chapters.insert(Chapter(start: offset, bodyStart: offset, number: parts.0,
                                                title: parts.1, opensPage: true), at: current + 1)
                 nextOffset = offset
-            case .rename(let index):
-                guard edited.chapters.indices.contains(index), !name.isEmpty else { return }
-                let parts = TextImport.heading(name) ?? ("", name)
-                edited.chapters[index].number = parts.0
-                edited.chapters[index].title = parts.1
-                edited.chapters[index].opensPage = true
-            case .merge(let index):
-                guard index > 0, edited.chapters.indices.contains(index) else { return }
-                edited.chapters.remove(at: index)
             }
             try updateDirectory(edited, at: nextOffset)
         } catch { library.error = error.localizedDescription }
@@ -1562,88 +1807,234 @@ struct Reader: View {
         cancelTransientPaging(); navigation = nil; richFailed = false; richSelection = nil
         richPage = 0; richTotal = 0; richSpan = nil; pendingRichAnchor = value ? position : nil
         chapterIndex = document.index(containing: position)
-        formatted = value; controls = false
+        formatted = value; controls = false; richMenu = false; richType = false
         if !value { resetPaging(); navigation = Navigation(target: .position(position)) }
     }
 
     private var richViewport: some View {
         let ch = document.chapters[chapterIndex]
-        let end = chapterIndex + 1 < document.chapters.count ? document.chapters[chapterIndex+1].start : source.length
-        let key = RichMarkupView.Key(book:book.id,start:ch.start,end:end,revision:documentRevision,prefix:content.markupCarry[ch.start] ?? "",mixed:book.format == .txt)
-        let paper = library.appearance.reading.paper(for:colorScheme)
+        let end = chapterIndex + 1 < document.chapters.count ? document.chapters[chapterIndex + 1].start : source.length
+        let key = RichMarkupView.Key(book: book.id, start: ch.start, end: end, revision: documentRevision,
+                                    prefix: content.markupCarry[ch.start] ?? "", mixed: book.format == .txt)
+        let paper = library.appearance.reading.paper(for: colorScheme)
+        let ink = Color(uiColor: paper.ink)
+        let mutedInk = Color(uiColor: paper.secondaryInk(increasedContrast: contrast == .increased))
         let settings = activeSettings
-        let style = ["size":"\(settings.size)px", "line":String(1.25 + settings.lineSpacing/settings.size),
-                     "para":"\(settings.paragraphSpacing)px", "left":"\(settings.leftMargin)px", "right":"\(settings.rightMargin)px",
-                     "ink":Self.webColor(paper.ink), "paper":Self.webColor(paper.background), "tracking":"\(settings.tracking ?? 0)px"]
+        let style: [String: String] = ["size": "\(settings.size)px", "line": String(1.25 + settings.lineSpacing / settings.size),
+                     "para": "\(settings.paragraphSpacing)px", "left": "\(settings.leftMargin)px", "right": "\(settings.rightMargin)px",
+                     "ink": Self.webColor(paper.ink), "paper": Self.webColor(paper.background),
+                     "tracking": "\(settings.tracking ?? 0)px",
+                     "accent": Self.webColor(ReaderOverlayPalette.accent(on: paper)),
+                     "block": paper == .folioDay ? "#f4f3ed" : "color-mix(in srgb, var(--ink) 5%, var(--paper))",
+                     "selection": Self.webColor(ReaderOverlayPalette.selection(on: paper)),
+                     "search": Self.webColor(ReaderOverlayPalette.search(on: paper))]
         let projected = book.marks.compactMap { mark -> [Int]? in
             guard mark.kind != .bookmark, markIndex.validIDs.contains(mark.id), mark.offset < end, mark.endOffset > ch.start else { return nil }
-            return [max(0,mark.offset-ch.start),min(end,mark.endOffset)-ch.start]
+            return [max(0, mark.offset - ch.start), min(end, mark.endOffset) - ch.start]
         }
         let hit = searchMatch.flatMap { match -> [Int]? in
-            let r=NSIntersectionRange(match,NSRange(location:ch.start,length:end-ch.start))
-            return r.length>0 ? [r.location-ch.start,NSMaxRange(r)-ch.start] : nil
+            let r = NSIntersectionRange(match, NSRange(location: ch.start, length: end - ch.start))
+            return r.length > 0 ? [r.location - ch.start, NSMaxRange(r) - ch.start] : nil
         }
-        let exposure = scenePhase == .active && panel == nil && markDraft == nil && !richType && !richFailed && !controls && richLink == nil ? richSpan : nil
-        return VStack(spacing:0) {
-            HStack {
-                Button { dismiss() } label: { Image(systemName:"chevron.left").frame(width:44,height:44) }
-                    .accessibilityLabel("返回书架")
-                Text(ch.opensPage ? ch.displayTitle : book.title).font(.subheadline).lineLimit(1).frame(maxWidth:.infinity)
-                Button {
-                    controls = true
-                    var choices = [
-                        FolioChoice(title:"显示原文",icon:"doc.plaintext") { setFormatted(false) },
-                        FolioChoice(title:"阅读排版",icon:"textformat.size") { richType=true },
-                        FolioChoice(title:"阅读进度",icon:"chart.bar") { open(.progress) },
-                        FolioChoice(title:"阅读偏好",icon:"gearshape") { open(.settings) }
-                    ]
-                    if positionBeforeJump != nil { choices.append(FolioChoice(title:"返回跳转前位置",icon:"arrow.uturn.backward") { returnToPreviousPosition() }) }
-                    richOptions(title:"排版阅读",choices:choices)
-                } label: { Image(systemName:"ellipsis.circle").frame(width:44,height:44) }
-                    .accessibilityLabel("排版阅读菜单").accessibilityIdentifier("rich.menu")
-            }.padding(.horizontal,8)
-            Divider()
-            if richFailed {
-                ContentUnavailableView { Label("排版视图未能打开", systemImage:"doc.text") }
-                    description: { Text("原文、进度和批注均保留，可以继续阅读。") }
-                    actions: { Button("显示原文") { setFormatted(false) } }
-            } else {
-                RichMarkupView(key:key,source:source,offset:pendingRichAnchor ?? position,style:style,marks:projected,
-                               search:hit,command:richCommand,onEvent:handleRichEvent)
-            }
-            Divider()
-            HStack(spacing:6) {
-                if let r=richSelection {
-                    Button("划线") { makeMark(.highlight,range:r); clearRichSelection() }
-                    Button("笔记") { makeMark(.note,range:r); clearRichSelection() }
-                    Spacer()
-                    Button("取消选区") { clearRichSelection() }
-                } else if controls {
-                    richButton("list.bullet","目录") { open(.directory) }
-                    richButton("magnifyingglass","全文搜索") { open(.search) }
-                    richButton(bookmarkOnPage == nil ? "bookmark" : "bookmark.fill","切换书签") { toggleBookmark() }
-                    richButton("bookmark.square","标记列表") { open(.marks) }
-                    richButton("textformat.size","阅读排版") { richType = true }
+        let exposure = scenePhase == .active && panel == nil && compactPanel == nil && markDraft == nil
+            && !richType && !richMenu && !richFailed && !controls && richLink == nil ? richSpan : nil
+        return GeometryReader { proxy in
+            VStack(spacing: 0) {
+                if richFailed {
+                    richFailure
                 } else {
-                    richButton("chevron.backward","上一页") { richCommand = .init(action:"step",number:-1) }
-                    Button { controls.toggle() } label: {
-                        Text(richTotal>0 ? "\(richPage) / \(richTotal)" : "排版中…").font(.caption.monospacedDigit())
-                            .frame(maxWidth:.infinity,minHeight:44)
-                    }.accessibilityLabel(richTotal>0 ? "本章第 \(richPage) 页，共 \(richTotal) 页，显示工具栏" : "正在排版")
-                        .accessibilityIdentifier("rich.pages")
-                    richButton("chevron.forward","下一页") { richCommand = .init(action:"step",number:1) }
+                    ReaderRunningHeader(book: book.title, detail: ch.displayTitle,
+                                        font: .folioSerif(13), ink: mutedInk)
+                        .padding(.horizontal, FolioDesign.inset)
+                        .padding(.top, max(0, 63 - proxy.safeAreaInsets.top))
+                    RichMarkupView(key: key, source: source, offset: pendingRichAnchor ?? position,
+                                   style: style, marks: projected, search: hit, command: richCommand, onEvent: handleRichEvent)
+                        .id(richGeneration)
+                    richFooter(mutedInk: mutedInk)
                 }
-            }.font(.callout).padding(.horizontal,12).frame(height:44)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottom) {
+                if richType {
+                    richTypography
+                        .frame(height: ReaderTypographySheetSizing.contentHeight(
+                            availableHeight: proxy.size.height, topInset: proxy.safeAreaInsets.top,
+                            bottomInset: proxy.safeAreaInsets.bottom, accessibility: typeSize.isAccessibilitySize))
+                        .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
+                } else if !richMenu && richLink == nil && !richFailed {
+                    if let notice = bookmarkNotice {
+                        ReaderPill(text: notice.announcement)
+                            .padding(.bottom, 58)
+                            .allowsHitTesting(false)
+                    } else if positionBeforeJump != nil {
+                        returnBar(paper: paper).padding(.bottom, 52)
+                    }
+                }
+            }
         }
-        .buttonStyle(.plain).foregroundStyle(Color(uiColor:paper.ink)).background(Color(uiColor:paper.background))
-        .task(id:exposure) {
-            guard let exposure, exposure.length>0 else { return }
-            do { try await Task.sleep(for:.milliseconds(1200)) } catch { return }
+        .buttonStyle(.plain)
+        .foregroundStyle(ink)
+        .background(Color(uiColor: paper.background).ignoresSafeArea())
+        .task(id: exposure) {
+            guard let exposure, exposure.length > 0 else { return }
+            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
             guard !Task.isCancelled, richSpan == exposure, formatted, scenePhase == .active, panel == nil,
-                  markDraft == nil, !controls, richLink == nil, !richType else { return }
-            library.recordChapterExposure(.init(start:exposure.location,end:NSMaxRange(exposure)),for:book.id)
+                  compactPanel == nil, markDraft == nil, !controls, richLink == nil, !richMenu, !richType else { return }
+            library.recordChapterExposure(.init(start: exposure.location, end: NSMaxRange(exposure)), for: book.id)
         }
     }
+
+    private func richFooter(mutedInk: Color) -> some View {
+        HStack(spacing: 0) {
+            if let r = richSelection {
+                Button("复制") {
+                    if let text = readableSelection(r) { UIPasteboard.general.string = text }
+                    clearRichSelection()
+                }
+                Spacer()
+                Button("划线") { makeMark(.highlight, range: r); clearRichSelection() }
+                Spacer()
+                Button("笔记") { makeMark(.note, range: r); clearRichSelection() }
+                Spacer()
+                Button("取消选区") { clearRichSelection() }
+            } else if controls {
+                richButton("list.bullet", "目录") { open(.directory) }
+                richButton("magnifyingglass", "全文搜索") { open(.search) }
+                richButton(bookmarkOnPage == nil ? "bookmark" : "bookmark.fill", "切换书签") { toggleBookmark() }
+                richButton("bookmark.square", "标记列表") { open(.marks) }
+                richButton("ellipsis", "排版阅读菜单") { controls = false; richMenu = true }
+                    .accessibilityIdentifier("rich.menu")
+            } else {
+                Button { richCommand = .init(action: "step", number: -1) } label: {
+                    Text(book.progress.formatted(.percent.precision(.fractionLength(0))))
+                        .font(.folioNumber(13)).frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("上一页")
+                Spacer(minLength: 0)
+                Button { richMenu = true } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("排版阅读菜单")
+                .accessibilityIdentifier("rich.menu")
+                Spacer(minLength: 0)
+                Button { controls = true } label: {
+                    Text(richTotal > 0 ? "\(richPage)/\(richTotal)" : "排版中…")
+                        .font(.folioNumber(13, .semibold)).frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(richTotal > 0 ? "本章第 \(richPage) 页，共 \(richTotal) 页，显示工具栏" : "正在排版")
+                .accessibilityIdentifier("rich.pages")
+                Button { richCommand = .init(action: "step", number: 1) } label: {
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                        .frame(width: 44, height: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("下一页")
+            }
+        }
+        .font(.folio(15, .medium))
+        .foregroundStyle(mutedInk)
+        .frame(height: 44)
+        .padding(.horizontal, FolioDesign.inset)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(FolioQA.isBoard("I1") && richTotal > 0 ? "review.I1" : "rich.footer")
+    }
+
+    private var richMenuRows: some View {
+        VStack(spacing: 0) {
+            richMenuRow("显示原文", "doc.plaintext") { setFormatted(false) }
+            richMenuRow("排版阅读", "textformat.size") { richType = true }
+            richMenuRow("阅读偏好", "gearshape") { open(.settings) }
+            richMenuRow("阅读进度", "gauge.with.dots.needle.33percent") { open(.progress) }
+            richMenuRow("返回书架", "books.vertical") { dismiss() }
+            if positionBeforeJump != nil {
+                richMenuRow("返回跳转前位置", "arrow.uturn.backward") { returnToPreviousPosition() }
+            }
+        }
+        .padding(.horizontal, FolioDesign.inset)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(FolioQA.isBoard("I2") ? "review.I2" : "rich.menu.rows")
+    }
+
+    private func richMenuRow(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 0) {
+            Button {
+                richMenu = false
+                action()
+            } label: {
+                HStack(spacing: 13) {
+                    Image(systemName: icon).font(.system(size: 18)).frame(width: 22).accessibilityHidden(true)
+                    Text(title).font(.folio(16))
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right").font(.system(size: 12)).foregroundStyle(FolioColors.muted)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 64)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            FolioDivider()
+        }
+    }
+
+    private var richFailure: some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .leading) {
+                Text(book.title).font(.folio(18, .semibold))
+                    .lineLimit(1).frame(maxWidth: .infinity)
+                    .padding(.horizontal, 54)
+                    .accessibilityAddTraits(.isHeader)
+                Button { dismiss() } label: { FolioIcon("chevron.left") }.accessibilityLabel("返回书架")
+            }
+            .frame(minHeight: 52)
+            FolioDivider()
+            ScrollView {
+                ViewThatFits(in: .vertical) {
+                    richFailureMessage.padding(.top, 124)
+                    richFailureMessage.padding(.top, 25)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 12)
+            }
+        }
+        .padding(.horizontal, FolioDesign.inset)
+        .foregroundStyle(FolioColors.ink)
+        .background(FolioColors.paper.ignoresSafeArea())
+    }
+
+    private var richFailureMessage: some View {
+        VStack(spacing: 22) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 29))
+                .foregroundStyle(FolioColors.accent)
+                .frame(width: 74, height: 74)
+                .background(FolioColors.selection, in: Circle())
+                .accessibilityHidden(true)
+            Text("排版视图未能打开").font(.folioSerif(22, .semibold)).accessibilityAddTraits(.isHeader)
+            Text("原文、阅读进度和批注均已保留。你可以切回原文继续阅读。")
+                .font(.folio(15))
+                .foregroundStyle(FolioColors.secondaryInk)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("显示原文") { setFormatted(false) }
+                .buttonStyle(FolioPrimaryButtonStyle()).frame(maxWidth: 192)
+                .accessibilityIdentifier(FolioQA.isBoard("I5") ? "review.I5" : "rich.failed.source")
+            Button("重试排版") {
+                pendingRichAnchor = position
+                richGeneration &+= 1
+                richFailed = false
+            }
+            .font(.folio(15, .semibold))
+            .foregroundStyle(FolioColors.accent)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("rich.failed.retry")
+        }
+    }
+
     private static func webColor(_ color: UIColor) -> String {
         var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0
         color.getRed(&r,green:&g,blue:&b,alpha:&a)
@@ -1673,58 +2064,140 @@ struct Reader: View {
             let next=chapterIndex+direction; guard document.chapters.indices.contains(next) else { return }
             let at=direction>0 ? document.chapters[next].start : max(document.chapters[next].start,document.chapters[chapterIndex].start-1)
             move(to:at,history:.keep)
-        case .chrome: if richSelection == nil { controls.toggle() }
+        case .chrome:
+            if richSelection == nil {
+                if richType { richType = false }
+                else { controls.toggle() }
+            }
         case .link(let url): richLink=url
         case .failed: richFailed=true
         }
     }
     private var richTypography: some View {
-        NavigationStack {
-            Form {
-                Section("排版阅读") {
-                    Stepper("字号：\(Int(activeSettings.size))",value:Binding(get:{activeSettings.size},set:{ n in
-                        var s=activeSettings;s.size=n;library.setTypography(s,for:book.id)
-                    }),in:ReadingSettings.sizeRange,step:1)
-                    Stepper("段落间距：\(Int(activeSettings.paragraphSpacing))",value:Binding(get:{activeSettings.paragraphSpacing},set:{ n in
-                        var s=activeSettings;s.paragraphSpacing=n;library.setTypography(s,for:book.id)
-                    }),in:ReadingSettings.paragraphSpacingRange,step:1)
+        ReaderInlineTray(title: "排版阅读", closeTitle: "完成", closeLabel: nil, close: { richType = false }, fill: true) {
+            VStack(spacing: 12) {
+                richSlider("字号", keyPath: \.size, range: ReadingSettings.sizeRange,
+                           step: ReadingSettings.sizeStep)
+                richSlider("段落间距", keyPath: \.paragraphSpacing, range: ReadingSettings.paragraphSpacingRange,
+                           step: ReadingSettings.paragraphSpacingStep)
+                Text("上下滑动连续阅读，左右滑动或轻点页脚翻页。宽表格、代码和公式可单独横向滑动。")
+                    .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if book.format == .md && document.markupSource == nil {
+                    Text("旧版导入时已简化部分格式。要恢复原件的排版，请重新导入并选择保留两本；旧书的批注会留在原版。")
+                        .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Section {
-                    Text("上下滑动连续阅读，左右滑动或点页脚翻页。宽表格、代码和公式可横向滑动。长按选字后可划线或写笔记。")
-                    if book.format == .md && document.markupSource == nil {
-                        Text("旧版导入时已简化部分格式。要恢复原件的排版，请重新导入并选择保留两本；旧书的批注会留在原版。")
-                    }
-                    Text("“显示原文”保留完整的原文分页、字体与跨页选字工具。")
-                }
-            }.navigationTitle("排版阅读").toolbar { Button("完成") { richType=false } }
-        }.folioOptionHost()
-    }
-
-
-}
-
-/// Only slow foreground transitions earn a status; preserve the previously readable page.
-private struct ReaderLayoutWait: View {
-    @State private var visible = false
-    var body: some View {
-        ZStack {
-            if visible {
-                HStack(spacing: 5) {
-                    ProgressView().controlSize(.mini)
-                    Text("正在排版").font(.caption2)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("正在排版")
+                Button("显示原文") { setFormatted(false) }
+                    .font(.folio(15, .semibold))
+                    .foregroundStyle(FolioColors.accent)
+                    .frame(minHeight: 44)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(.top, 12)
         }
-        .frame(width: 76, height: 32)
-        .allowsHitTesting(false)
-        .task {
-            do { try await Task.sleep(for: .milliseconds(350)) }
-            catch { return }
-            visible = true
+        .accessibilityIdentifier(FolioQA.isBoard("M1") ? "review.M1" : "rich.typography")
+    }
+
+    private func richSlider(_ title: String, keyPath: WritableKeyPath<ReadingSettings, Double>,
+                            range: ClosedRange<Double>, step: Double) -> some View {
+        let value = Binding(get: { activeSettings[keyPath: keyPath] }, set: { number in
+            var update = activeSettings
+            update[keyPath: keyPath] = number
+            library.setTypography(update, for: book.id)
+        })
+        let label = value.wrappedValue.formatted(.number.precision(.fractionLength(0...2))) + " pt"
+        return HStack(spacing: 12) {
+            Text(title).font(.folio(15)).frame(minWidth: 74, alignment: .leading)
+            Slider(value: value, in: range, step: step)
+                .tint(FolioColors.accent)
+                .accessibilityLabel(title).accessibilityValue(label)
+            Text(label).font(.folioNumber(14, .medium)).foregroundStyle(FolioColors.accent)
+                .frame(minWidth: 55, alignment: .trailing)
+        }
+        .frame(minHeight: 45)
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    /// Opens the same panels and editing transitions used by live interactions, but only when
+    /// the isolated visual-suite launch explicitly selects a reference board.
+    private func applyReviewRouteIfReady() {
+        guard !appliedReviewRoute, let board = FolioQA.board,
+              formatted ? richTotal > 0 : (currentPage != nil) else { return }
+        appliedReviewRoute = true
+        switch board {
+        case "A3": controls = true
+        case "A4", "D1", "E1", "E2", "E3", "E4", "E5", "E6", "L3", "L6", "M4": open(.directory)
+        case "D2", "K2": open(.search)
+        case "D3":
+            if let span = reviewQuoteRange() {
+                searchMatch = span
+                positionBeforeJump = book.returnPosition ?? document.chapters[max(0, chapterIndex - 1)].start
+            }
+        case "D4": open(.progress)
+        case "D5":
+            let onPage = Set(bookmarksOnPage.map(\.id))
+            focusedBookmarks = onPage.isEmpty
+                ? Set(markIndex.rows.filter { $0.mark.kind == .bookmark }.prefix(2).map(\.id)) : onPage
+            compactPanel = .marks
+        case "D6": bookmarkPull = bookmarkPullThreshold
+        case "F1":
+            if let span = reviewQuoteRange() {
+                selectionSnapshot = span
+                heldReviewSelection = span
+                selectionEpoch &+= 1
+            }
+        case "F2":
+            if let span = reviewQuoteRange() { beginCross(span) }
+        case "F3":
+            if let span = reviewQuoteRange() {
+                selectionSnapshot = span
+                prepareSplit(at: span.location)
+                chapterName = "第十三章　渡口的约定"
+            }
+        case "F4", "F5", "K3", "K6", "L4", "M5": open(.marks)
+        case "F6", "J6", "K4":
+            if let note = markIndex.rows.first(where: { $0.mark.kind == .note })?.mark
+                ?? book.marks.first(where: { $0.kind == .note }) {
+                markDraft = MarkDraft(mark: note, existing: true)
+            }
+        case "A5", "G1", "G2", "G3", "G4", "J3", "L1", "M2": openTypography()
+        case "H2": open(.settings)
+        case "I2": richMenu = true
+        case "I4":
+            // Test the exact confirmation reached by a real link event; never navigate externally.
+            if let link = URL(string: "https://example.org") { handleRichEvent(.link(link)) }
+        case "I5": handleRichEvent(.failed)
+        case "L5":
+            if let span = reviewQuoteRange(), let page = currentPage {
+                beginCross(span)
+                let next = page.layout.pages.indices.contains(page.index + 1)
+                    ? page.layout.sourceRange(of: page.index + 1).location
+                    : min(NSMaxRange(span) + 50, source.length - 1)
+                if next > span.location, next < source.length {
+                    crossPageSelection?.endpoint = source.rangeOfComposedCharacterSequence(at: next)
+                    crossEndPage = page.index + 2
+                }
+            }
+        case "M1": richType = true
+        case "M3": if bookmarkOnPage == nil { toggleBookmark() }
+        case "M6":
+            let jump = Navigation(target: .position(position))
+            reviewDelayedLayout = jump.id
+            navigation = jump
+        default: break
         }
     }
+
+    private func reviewQuoteRange() -> NSRange? {
+        guard let page = currentPage else { return nil }
+        let range = page.layout.sourceRange(of: page.index)
+        let found = source.range(of: "「起风的时候，去渡口等我。」", options: [.literal], range: range)
+        if found.location != NSNotFound { return found }
+        guard range.length > 12 else { return range.length > 0 ? range : nil }
+        return source.rangeOfComposedCharacterSequences(for: NSRange(location: range.location + range.length / 3, length: 10))
+    }
+    #endif
 }
 
 enum ReaderTypographySheetSizing {

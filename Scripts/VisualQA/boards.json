@@ -1,0 +1,470 @@
+{
+  "A1": {
+    "description": "书架 · 封面",
+    "figma_node_id": "2:138",
+    "reference_pdf_page": 3,
+    "reference_appearance": "light"
+  },
+  "A2": {
+    "description": "沉浸阅读",
+    "figma_node_id": "2:139",
+    "reference_pdf_page": 4,
+    "reference_appearance": "light"
+  },
+  "A3": {
+    "description": "阅读工具",
+    "figma_node_id": "2:140",
+    "reference_pdf_page": 5,
+    "reference_appearance": "light"
+  },
+  "A4": {
+    "description": "目录",
+    "figma_node_id": "2:141",
+    "reference_pdf_page": 6,
+    "reference_appearance": "light"
+  },
+  "A5": {
+    "description": "文字排版",
+    "figma_node_id": "2:142",
+    "reference_pdf_page": 7,
+    "reference_appearance": "light"
+  },
+  "A6": {
+    "description": "夜间阅读",
+    "figma_node_id": "2:143",
+    "reference_pdf_page": 8,
+    "reference_appearance": "dark"
+  },
+  "B1": {
+    "description": "书架 · 列表",
+    "figma_node_id": "2:148",
+    "reference_pdf_page": 10,
+    "reference_appearance": "light"
+  },
+  "B2": {
+    "description": "搜索书架",
+    "figma_node_id": "2:149",
+    "reference_pdf_page": 11,
+    "reference_appearance": "light"
+  },
+  "B3": {
+    "description": "书架排序",
+    "figma_node_id": "2:150",
+    "reference_pdf_page": 12,
+    "reference_appearance": "light"
+  },
+  "B4": {
+    "description": "书籍操作",
+    "figma_node_id": "2:151",
+    "reference_pdf_page": 13,
+    "reference_appearance": "light"
+  },
+  "B5": {
+    "description": "编辑书籍",
+    "figma_node_id": "2:152",
+    "reference_pdf_page": 14,
+    "reference_appearance": "light"
+  },
+  "B6": {
+    "description": "空书架",
+    "figma_node_id": "2:153",
+    "reference_pdf_page": 15,
+    "reference_appearance": "light"
+  },
+  "C1": {
+    "description": "导入预览",
+    "figma_node_id": "2:158",
+    "reference_pdf_page": 18,
+    "reference_appearance": "light"
+  },
+  "C2": {
+    "description": "文本编码",
+    "figma_node_id": "2:159",
+    "reference_pdf_page": 19,
+    "reference_appearance": "light"
+  },
+  "C3": {
+    "description": "章节规则",
+    "figma_node_id": "2:160",
+    "reference_pdf_page": 20,
+    "reference_appearance": "light"
+  },
+  "C4": {
+    "description": "同名版本",
+    "figma_node_id": "2:161",
+    "reference_pdf_page": 21,
+    "reference_appearance": "light"
+  },
+  "C5": {
+    "description": "批量导入结果",
+    "figma_node_id": "2:162",
+    "reference_pdf_page": 22,
+    "reference_appearance": "light"
+  },
+  "C6": {
+    "description": "导入失败",
+    "figma_node_id": "2:163",
+    "reference_pdf_page": 23,
+    "reference_appearance": "light"
+  },
+  "D1": {
+    "description": "章节搜索",
+    "figma_node_id": "2:168",
+    "reference_pdf_page": 26,
+    "reference_appearance": "light"
+  },
+  "D2": {
+    "description": "全文搜索",
+    "figma_node_id": "2:169",
+    "reference_pdf_page": 27,
+    "reference_appearance": "light"
+  },
+  "D3": {
+    "description": "命中与返回",
+    "figma_node_id": "2:170",
+    "reference_pdf_page": 28,
+    "reference_appearance": "light"
+  },
+  "D4": {
+    "description": "阅读进度",
+    "figma_node_id": "2:171",
+    "reference_pdf_page": 29,
+    "reference_appearance": "light"
+  },
+  "D5": {
+    "description": "本页书签",
+    "figma_node_id": "2:172",
+    "reference_pdf_page": 30,
+    "reference_appearance": "light"
+  },
+  "D6": {
+    "description": "下拉书签",
+    "figma_node_id": "2:173",
+    "reference_pdf_page": 31,
+    "reference_appearance": "light"
+  },
+  "E1": {
+    "description": "目录操作",
+    "figma_node_id": "2:178",
+    "reference_pdf_page": 33,
+    "reference_appearance": "light"
+  },
+  "E2": {
+    "description": "重新识别",
+    "figma_node_id": "2:179",
+    "reference_pdf_page": 34,
+    "reference_appearance": "light"
+  },
+  "E3": {
+    "description": "识别问题",
+    "figma_node_id": "2:180",
+    "reference_pdf_page": 35,
+    "reference_appearance": "light"
+  },
+  "E4": {
+    "description": "批量改名",
+    "figma_node_id": "2:181",
+    "reference_pdf_page": 36,
+    "reference_appearance": "light"
+  },
+  "E5": {
+    "description": "修改标题",
+    "figma_node_id": "2:182",
+    "reference_pdf_page": 37,
+    "reference_appearance": "light"
+  },
+  "E6": {
+    "description": "合并章节",
+    "figma_node_id": "2:183",
+    "reference_pdf_page": 38,
+    "reference_appearance": "light"
+  },
+  "F1": {
+    "description": "选字菜单",
+    "figma_node_id": "2:188",
+    "reference_pdf_page": 41,
+    "reference_appearance": "light"
+  },
+  "F2": {
+    "description": "跨页选择",
+    "figma_node_id": "2:189",
+    "reference_pdf_page": 42,
+    "reference_appearance": "light"
+  },
+  "F3": {
+    "description": "在此分章",
+    "figma_node_id": "2:190",
+    "reference_pdf_page": 43,
+    "reference_appearance": "light"
+  },
+  "F4": {
+    "description": "全部记录",
+    "figma_node_id": "2:191",
+    "reference_pdf_page": 44,
+    "reference_appearance": "light"
+  },
+  "F5": {
+    "description": "原文详情",
+    "figma_node_id": "2:192",
+    "reference_pdf_page": 45,
+    "reference_appearance": "light"
+  },
+  "F6": {
+    "description": "编辑笔记",
+    "figma_node_id": "2:193",
+    "reference_pdf_page": 46,
+    "reference_appearance": "light"
+  },
+  "G1": {
+    "description": "段落",
+    "figma_node_id": "2:198",
+    "reference_pdf_page": 49,
+    "reference_appearance": "light"
+  },
+  "G2": {
+    "description": "页边距",
+    "figma_node_id": "2:199",
+    "reference_pdf_page": 50,
+    "reference_appearance": "light"
+  },
+  "G3": {
+    "description": "应用范围",
+    "figma_node_id": "2:200",
+    "reference_pdf_page": 51,
+    "reference_appearance": "light"
+  },
+  "G4": {
+    "description": "正文字体",
+    "figma_node_id": "2:201",
+    "reference_pdf_page": 52,
+    "reference_appearance": "light"
+  },
+  "G5": {
+    "description": "管理字体",
+    "figma_node_id": "2:202",
+    "reference_pdf_page": 53,
+    "reference_appearance": "light"
+  },
+  "G6": {
+    "description": "字体详情",
+    "figma_node_id": "2:203",
+    "reference_pdf_page": 54,
+    "reference_appearance": "light"
+  },
+  "H1": {
+    "description": "阅读设置",
+    "figma_node_id": "2:208",
+    "reference_pdf_page": 56,
+    "reference_appearance": "light"
+  },
+  "H2": {
+    "description": "阅读偏好",
+    "figma_node_id": "2:209",
+    "reference_pdf_page": 57,
+    "reference_appearance": "light"
+  },
+  "H3": {
+    "description": "点按翻页",
+    "figma_node_id": "2:210",
+    "reference_pdf_page": 58,
+    "reference_appearance": "light"
+  },
+  "H4": {
+    "description": "通用排版",
+    "figma_node_id": "2:211",
+    "reference_pdf_page": 59,
+    "reference_appearance": "light"
+  },
+  "H5": {
+    "description": "版本与更新",
+    "figma_node_id": "2:212",
+    "reference_pdf_page": 60,
+    "reference_appearance": "light"
+  },
+  "H6": {
+    "description": "深色书架",
+    "figma_node_id": "2:213",
+    "reference_pdf_page": 61,
+    "reference_appearance": "dark"
+  },
+  "I1": {
+    "description": "排版阅读",
+    "figma_node_id": "2:218",
+    "reference_pdf_page": 63,
+    "reference_appearance": "light"
+  },
+  "I2": {
+    "description": "阅读菜单",
+    "figma_node_id": "2:219",
+    "reference_pdf_page": 64,
+    "reference_appearance": "light"
+  },
+  "I3": {
+    "description": "显示原文",
+    "figma_node_id": "2:220",
+    "reference_pdf_page": 65,
+    "reference_appearance": "light"
+  },
+  "I4": {
+    "description": "外部链接",
+    "figma_node_id": "2:221",
+    "reference_pdf_page": 66,
+    "reference_appearance": "light"
+  },
+  "I5": {
+    "description": "排版失败",
+    "figma_node_id": "2:222",
+    "reference_pdf_page": 67,
+    "reference_appearance": "light"
+  },
+  "I6": {
+    "description": "章节首页",
+    "figma_node_id": "2:223",
+    "reference_pdf_page": 68,
+    "reference_appearance": "light"
+  },
+  "J1": {
+    "description": "删除书籍",
+    "figma_node_id": "2:228",
+    "reference_pdf_page": 70,
+    "reference_appearance": "light"
+  },
+  "J2": {
+    "description": "目录更新",
+    "figma_node_id": "2:229",
+    "reference_pdf_page": 71,
+    "reference_appearance": "light"
+  },
+  "J3": {
+    "description": "舍弃本书排版",
+    "figma_node_id": "2:230",
+    "reference_pdf_page": 72,
+    "reference_appearance": "light"
+  },
+  "J4": {
+    "description": "恢复出厂排版",
+    "figma_node_id": "2:231",
+    "reference_pdf_page": 73,
+    "reference_appearance": "light"
+  },
+  "J5": {
+    "description": "删除字体",
+    "figma_node_id": "2:232",
+    "reference_pdf_page": 74,
+    "reference_appearance": "light"
+  },
+  "J6": {
+    "description": "草稿保护",
+    "figma_node_id": "2:233",
+    "reference_pdf_page": 75,
+    "reference_appearance": "light"
+  },
+  "K1": {
+    "description": "书架搜索为空",
+    "figma_node_id": "2:238",
+    "reference_pdf_page": 77,
+    "reference_appearance": "light"
+  },
+  "K2": {
+    "description": "全文搜索为空",
+    "figma_node_id": "2:239",
+    "reference_pdf_page": 78,
+    "reference_appearance": "light"
+  },
+  "K3": {
+    "description": "暂无记录",
+    "figma_node_id": "2:240",
+    "reference_pdf_page": 79,
+    "reference_appearance": "light"
+  },
+  "K4": {
+    "description": "笔记保存失败",
+    "figma_node_id": "2:241",
+    "reference_pdf_page": 80,
+    "reference_appearance": "light"
+  },
+  "K5": {
+    "description": "字体导入失败",
+    "figma_node_id": "2:242",
+    "reference_pdf_page": 81,
+    "reference_appearance": "light"
+  },
+  "K6": {
+    "description": "记录筛选",
+    "figma_node_id": "2:243",
+    "reference_pdf_page": 82,
+    "reference_appearance": "light"
+  },
+  "L1": {
+    "description": "字号与纸色",
+    "figma_node_id": "2:248",
+    "reference_pdf_page": 84,
+    "reference_appearance": "light"
+  },
+  "L2": {
+    "description": "字体分工",
+    "figma_node_id": "2:249",
+    "reference_pdf_page": 85,
+    "reference_appearance": "light"
+  },
+  "L3": {
+    "description": "编辑此章",
+    "figma_node_id": "2:250",
+    "reference_pdf_page": 86,
+    "reference_appearance": "light"
+  },
+  "L4": {
+    "description": "删除记录",
+    "figma_node_id": "2:251",
+    "reference_pdf_page": 87,
+    "reference_appearance": "light"
+  },
+  "L5": {
+    "description": "跨页摘录完成",
+    "figma_node_id": "2:252",
+    "reference_pdf_page": 88,
+    "reference_appearance": "light"
+  },
+  "L6": {
+    "description": "自定义规则",
+    "figma_node_id": "2:253",
+    "reference_pdf_page": 89,
+    "reference_appearance": "light"
+  },
+  "M1": {
+    "description": "排版阅读设置",
+    "figma_node_id": "7:1021",
+    "reference_pdf_page": 91,
+    "reference_appearance": "light"
+  },
+  "M2": {
+    "description": "对齐与空行",
+    "figma_node_id": "7:1022",
+    "reference_pdf_page": 92,
+    "reference_appearance": "light"
+  },
+  "M3": {
+    "description": "书签已添加",
+    "figma_node_id": "7:1023",
+    "reference_pdf_page": 93,
+    "reference_appearance": "light"
+  },
+  "M4": {
+    "description": "目录搜索为空",
+    "figma_node_id": "7:1024",
+    "reference_pdf_page": 94,
+    "reference_appearance": "light"
+  },
+  "M5": {
+    "description": "记录操作",
+    "figma_node_id": "7:1025",
+    "reference_pdf_page": 95,
+    "reference_appearance": "light"
+  },
+  "M6": {
+    "description": "正在排版",
+    "figma_node_id": "7:1026",
+    "reference_pdf_page": 96,
+    "reference_appearance": "light"
+  }
+}

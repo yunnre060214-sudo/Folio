@@ -1,7 +1,8 @@
 import {build} from 'esbuild';
 import fs from 'node:fs';import path from 'node:path';import {fileURLToPath} from 'node:url';
-process.chdir(path.dirname(fileURLToPath(import.meta.url)));
-const result=await build({entryPoints:['reader.js'],bundle:true,minify:true,write:false,platform:'browser',target:'safari17',legalComments:'none',metafile:true});
+const directory=path.dirname(fileURLToPath(import.meta.url));
+process.chdir(directory);
+const result=await build({absWorkingDir:directory,entryPoints:['./reader.js'],bundle:true,minify:true,write:false,platform:'browser',target:'safari17',legalComments:'none',metafile:true});
 const src=result.outputFiles[0].text.replace(/<\/script/gi,'<\\/script');
 const html=fs.readFileSync('template.html','utf8').replace('/* FOLIO_BUNDLE */',()=>src);
 fs.writeFileSync('../../Folio/Reader/Rich/FolioMarkup.html',html);

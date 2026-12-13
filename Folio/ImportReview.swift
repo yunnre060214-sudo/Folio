@@ -8,52 +8,64 @@ struct ImportRequest: Identifiable {
 struct ImportReview: View {
     let request: ImportRequest
     let finished: (Book?) -> Void
+    var reselect: () -> Void = {}
 
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
     @State private var batch: ImportBatch?
     @State private var index = 0
     @State private var current: BookImportSource?
-    @State private var successful: [Book] = []
+    @State private var successful: [ImportedEdition] = []
     @State private var failures: [ImportFailure] = []
     @State private var bulk = false
     @State private var saving = false
     @State private var saveError: String?
-    @State private var skipped = 0
+    @State private var skipped: [String] = []
     @State private var saveTask: Task<Void, Never>?
+    @State private var inspectingFailure: ImportFailure?
+
+    private struct ImportedEdition: Identifiable {
+        let book: Book
+        let chapters: Int
+        var id: String { book.id }
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if let batch, index >= batch.inputs.count {
-                    summary
+                    if let failure = inspectingFailure {
+                        failurePage(failure)
+                    } else {
+                        summary
+                    }
                 } else if let current, let batch, batch.inputs.indices.contains(index) {
                     ImportPreviewPanel(source: current, fileLabel: batch.inputs[index].label,
                                        index: index, total: batch.inputs.count, duplicate: library.duplicate(of: current),
                                        canBatch: index + 1 < batch.inputs.count && !bulk, saving: saving,
-                                       saveError: saveError, skip: skip, save: save)
+                                       saveError: saveError, close: { close() }, skip: skip, save: save)
                         .id(index)
                 } else {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                        if let batch {
-                            Text("正在处理第 \(index + 1) 项，共 \(batch.inputs.count) 项")
-                                .font(.footnote)
-                        } else {
-                            Text("正在读取导入文件").font(.footnote)
+                    VStack(spacing: 0) {
+                        ShelfPanelHeader(title: "导入书籍", leadingIcon: "xmark", leadingTitle: "关闭",
+                                         back: { close() }, actionTitle: "关闭", action: { close() })
+                        VStack(spacing: 10) {
+                            ProgressView().tint(FolioColors.accent)
+                            if let batch {
+                                Text("正在处理第 \(index + 1) 项，共 \(batch.inputs.count) 项")
+                                    .font(.folio(14))
+                            } else {
+                                Text("正在读取导入文件").font(.folio(14))
+                            }
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityElement(children: .combine)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityElement(children: .combine)
                 }
             }
-            .background(FolioColors.paper)
-            .folioPanelTitle("导入书籍")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(saving ? "取消导入" : "关闭") { close() }
-                }
-            }
+            .background(FolioColors.paper.ignoresSafeArea())
+            .foregroundStyle(FolioColors.ink)
+            .toolbar(.hidden, for: .navigationBar)
         }
         .folioOptionHost()
         .interactiveDismissDisabled()
@@ -64,10 +76,15 @@ struct ImportReview: View {
                 try Task.checkCancellation()
                 failures = result.failures
                 batch = result
+                if result.inputs.isEmpty && result.failures.count == 1 {
+                    inspectingFailure = result.failures.first
+                }
             } catch is CancellationError {
                 return
             } catch {
-                failures = [ImportFailure(name: "导入文件", message: ImportIssue(error).message, retry: nil)]
+                let failure = ImportFailure(name: "导入文件", message: ImportIssue(error).message, retry: nil)
+                failures = [failure]
+                inspectingFailure = failure
                 batch = ImportBatch()
             }
         }
@@ -91,7 +108,7 @@ struct ImportReview: View {
                         saving = true
                         defer { saving = false }
                         let book = try await library.storeImport(preview, source: source, decision: .add)
-                        successful.append(book)
+                        successful.append(edition(book, preview: preview))
                         advance()
                         return
                     } catch is CancellationError {
@@ -106,43 +123,156 @@ struct ImportReview: View {
                 return
             } catch {
                 let issue = ImportIssue(error, name: input.label)
-                failures.append(ImportFailure(name: input.label, message: issue.message, retry: issue.canRetry ? .item(input) : nil))
+                let failure = ImportFailure(name: input.label, message: issue.message, retry: issue.canRetry ? .item(input) : nil)
+                failures.append(failure)
                 advance()
+                if index >= batch.inputs.count && successful.isEmpty && failures.count == 1 {
+                    inspectingFailure = failure
+                }
             }
         }
     }
 
     private var summary: some View {
-        List {
-            Section("导入结果") {
-                Text("已导入 \(successful.count) 本")
-                if skipped > 0 { Text("已跳过 \(skipped) 项") }
-            }
-            if !failures.isEmpty {
-                Section("导入失败") {
-                    ForEach(failures) { failure in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(failure.name).font(.callout.weight(.medium))
-                            Text(failure.message).font(.footnote)
-                            if let action = failure.retry {
-                                Button("重试") { retry(failure.id, action: action) }
-                                    .buttonStyle(.borderless)
-                                    .accessibilityLabel("重试\(failure.name)")
-                                    .disabled(saving)
+        VStack(spacing: 0) {
+            ShelfPanelHeader(title: "导入结果", leadingIcon: "xmark", leadingTitle: "关闭",
+                             back: { close() }, actionTitle: "完成", action: { close() })
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    Image(systemName: successful.isEmpty ? "exclamationmark.circle" : "checkmark.circle")
+                        .font(.system(size: 40, weight: .ultraLight))
+                        .foregroundStyle(FolioColors.accent)
+                        .accessibilityHidden(true)
+                        .padding(.top, 51)
+                    Text("已导入 \(successful.count) 本书")
+                        .font(.folioSerif(28, .black))
+                        .accessibilityLabel("已导入 \(successful.count) 本")
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("review.C5")
+                        .padding(.top, 23)
+                    Text("共 \(successful.count + skipped.count + failures.count) 个项目，跳过 \(skipped.count) 项，失败 \(failures.count) 项。")
+                        .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                        .padding(.top, 12)
+                        .accessibilityLabel(skipped.isEmpty ? "没有跳过的项目" : "已跳过 \(skipped.count) 项")
+                    ForEach(successful) { edition in
+                        Button { close(open: edition.book) } label: {
+                            ShelfBookSummary(title: edition.book.title,
+                                             subtitle: "\(edition.book.format.name)   ·   \(edition.chapters) 章",
+                                             author: edition.book.author, key: edition.book.id,
+                                             coverURL: library.coverURL(for: edition.book.id)) {
+                                ShelfBookChevron()
                             }
                         }
+                        .buttonStyle(.plain)
+                        .padding(.top, 28)
+                    }
+                    ForEach(Array(skipped.enumerated()), id: \.offset) { _, name in
+                        HStack {
+                            Text(name).font(.folio(16))
+                            Spacer(minLength: 10)
+                            Text("已跳过").font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                        }
+                        .frame(minHeight: 56)
+                        FolioDivider()
+                    }
+                    ForEach(failures) { failure in
+                        Button {
+                            inspectingFailure = failure
+                        } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "exclamationmark.triangle")
+                                    .foregroundStyle(FolioColors.destructive)
+                                    .accessibilityHidden(true)
+                                Text(failure.name).font(.folio(16))
+                                    .foregroundStyle(FolioColors.destructive)
+                                Spacer(minLength: 8)
+                                Text("导入失败").font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                                ShelfBookChevron()
+                            }
+                            .frame(minHeight: 56)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        FolioDivider()
+                    }
+                    if successful.count == 1, failures.isEmpty, let edition = successful.first {
+                        Button("开始阅读《\(edition.book.title)》") { close(open: edition.book) }
+                            .font(.folio(16, .medium)).foregroundStyle(FolioColors.accent)
+                            .buttonStyle(.plain)
+                            .frame(minHeight: FolioDesign.tapTarget)
+                            .accessibilityIdentifier("import.read")
                     }
                 }
+                .padding(.horizontal, FolioDesign.inset)
+                .padding(.bottom, 18)
             }
-            if successful.count == 1, failures.isEmpty, let book = successful.first {
-                Button("开始阅读《\(book.title)》") { close(open: book) }
-                    .accessibilityIdentifier("import.read")
+            .scrollBounceBehavior(.basedOnSize)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                actionFooter {
+                    ShelfActionButton(title: "返回书架") { close() }
+                        .accessibilityIdentifier("import.done")
+                }
             }
-            Button("返回书架") { close() }.fontWeight(.semibold)
-                .accessibilityIdentifier("import.done")
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+    }
+
+    private func failurePage(_ failure: ImportFailure) -> some View {
+        let isArchive = (failure.name as NSString).pathExtension.lowercased() == "zip"
+        let isolatedFailure = successful.isEmpty && skipped.isEmpty && failures.count == 1
+        return VStack(spacing: 0) {
+            ShelfPanelHeader(title: "导入失败", leadingIcon: "chevron.backward", leadingTitle: "返回导入结果",
+                             back: { inspectingFailure = nil }, actionTitle: "关闭",
+                             action: { if isolatedFailure { close() } else { inspectingFailure = nil } })
+            ScrollView {
+                VStack(spacing: 0) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 27, weight: .light))
+                        .foregroundStyle(FolioColors.accent)
+                        .frame(width: 74, height: 74)
+                        .background(FolioColors.selection, in: Circle())
+                        .accessibilityHidden(true)
+                        .padding(.top, 91)
+                    Text(isArchive ? "无法打开压缩包" : "无法导入文件")
+                        .font(.folioSerif(22, .semibold))
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("review.C6")
+                        .padding(.top, 24)
+                    Text("\(failure.name)：\(failure.message)")
+                        .font(.folio(15)).foregroundStyle(FolioColors.secondaryInk)
+                        .multilineTextAlignment(.center).lineSpacing(5)
+                        .padding(.top, 16)
+                        .frame(maxWidth: 318)
+                    ShelfActionButton(title: "重新选择文件") { reselect(); close() }
+                        .frame(maxWidth: 192)
+                        .padding(.top, 30)
+                }
+                .padding(.horizontal, FolioDesign.inset)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                actionFooter {
+                    ShelfActionButton(title: "重试", kind: .secondary) {
+                        guard let retryAction = failure.retry else { return }
+                        retry(failure.id, action: retryAction)
+                    }
+                    .disabled(failure.retry == nil || saving)
+                    .accessibilityLabel("重试\(failure.name)")
+                    Button("跳过失败项") {
+                        if isolatedFailure { close() }
+                        else { inspectingFailure = nil }
+                    }
+                    .buttonStyle(.plain).font(.folio(15, .medium))
+                    .foregroundStyle(FolioColors.secondaryInk)
+                    .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
+                }
+            }
+        }
+    }
+
+    private func edition(_ book: Book, preview: PreparedBook) -> ImportedEdition {
+        ImportedEdition(book: book, chapters: preview.item.document.chapters.count)
     }
 
     private func save(_ preview: PreparedBook, _ decision: Library.ImportDecision, _ startBulk: Bool) {
@@ -156,7 +286,7 @@ struct ImportReview: View {
             }
             do {
                 let book = try await library.storeImport(preview, source: current, decision: decision)
-                successful.append(book)
+                successful.append(edition(book, preview: preview))
                 if startBulk { bulk = true }
                 advance()
             } catch is CancellationError {
@@ -168,11 +298,13 @@ struct ImportReview: View {
     }
 
     private func skip(_ failure: ImportIssue?) {
-        if let failure, let batch {
-            let item = batch.inputs[index]
+        guard !saving, let batch, batch.inputs.indices.contains(index) else { return }
+        let item = batch.inputs[index]
+        if let failure {
             failures.append(ImportFailure(name: item.label, message: failure.message, retry: failure.canRetry ? .item(item) : nil))
+        } else {
+            skipped.append(item.label)
         }
-        else { skipped += 1 }
         advance()
     }
 
@@ -190,6 +322,7 @@ struct ImportReview: View {
 
     private func retry(_ id: UUID, action: ImportFailure.Retry) {
         guard !saving else { return }
+        inspectingFailure = nil
         bulk = false
         switch action {
         case .item(let input):
@@ -230,116 +363,47 @@ private struct ImportPreviewPanel: View {
     let canBatch: Bool
     let saving: Bool
     let saveError: String?
+    let close: () -> Void
     let skip: (ImportIssue?) -> Void
     let save: (PreparedBook, Library.ImportDecision, Bool) -> Void
 
     @State private var options = ImportOptions()
     @State private var ready: ImportOptions?
     @State private var preview: PreparedBook?
-    @EnvironmentObject private var library: Library
     @State private var previewError: ImportIssue?
+    @State private var showDuplicate = false
+    @State private var presentedDuplicate = false
+    @State private var showComparison = true
+    @State private var details: ImportDetails?
+    @State private var oldChapterCount: Int?
+    @EnvironmentObject private var library: Library
+    @Environment(\.folioOptions) private var choose
+    @ScaledMetric(relativeTo: .body) private var rowHeight = 58.0
+
+    private enum ImportDetails: String, Identifiable {
+        case file, directory, existing
+        var id: String { rawValue }
+    }
 
     var body: some View {
         let activePreview = ready == options ? preview : nil
         let error = ready == options ? previewError : nil
-        let sameTitle = activePreview.flatMap { library.sameTitle(as: $0.item.book.title, excluding: source) }
-        List {
-            Section {
-                Text(fileLabel)
-                    .font(.headline)
-                    .accessibilityIdentifier("import.filename")
-                if total > 1 {
-                    Text("第 \(index + 1) 项，共 \(total) 项 · 剩余 \(total - index - 1) 项")
-                        .font(.footnote)
-                }
-                if let book = activePreview?.item.book {
-                    if !book.author.isEmpty { Text(book.author).font(.footnote) }
-                    Text(book.format.name).font(.footnote)
-                }
-            }
-            if source.format != .epub {
-                Section("文本解析") {
-                    SettingsChoice(title: "编码", values: TextEncoding.allCases,
-                                   selection: $options.encoding, label: \.rawValue)
-                    if let encoding = activePreview?.encoding, options.encoding == .automatic {
-                        Text("检测结果 · \(encoding.rawValue)").font(.footnote)
-                    }
-                    if source.format == .txt {
-                        ChapterRuleOptions(rule: $options.rule, pattern: $options.pattern)
-                        Toggle("过滤常见下载站广告行", isOn: $options.filterAds)
-                            .tint(FolioColors.toggle)
-                        if options.filterAds, let preview = activePreview {
-                            Text("移除 \(preview.removedAds) 行，原文件仍可导出").font(.footnote)
-                        }
-                    }
-                }
-            }
-            if let activePreview {
-                if let warning = activePreview.encodingWarning {
-                    Section("编码需核对") { Text(warning).font(.footnote) }
-                }
-                if !activePreview.excerpt.isEmpty {
-                    Section("正文预览") {
-                        Text(activePreview.excerpt).font(.body).textSelection(.enabled).lineLimit(8)
-                    }
-                }
-                ChapterPreview(chapters: activePreview.item.document.chapters, report: activePreview.report,
-                               rule: options.rule)
-            } else if let error {
-                Section("预览失败") { Text(error.message) }
+        let sameTitle = duplicate == nil ? activePreview.flatMap { library.sameTitle(as: $0.item.book.title, excluding: source) } : nil
+        Group {
+            if showComparison, let preview = activePreview, let sameTitle {
+                versionComparison(preview: preview, book: sameTitle)
             } else {
-                Section { ProgressView("正在解析") }
-            }
-            if let saveError { Section("保存失败") { Text(saveError) } }
-            if let duplicate {
-                Section("相同原文件") {
-                    Text("书架中已有《\(duplicate.title)》")
-                    Text("更新原书目录会保留进度和批注；若解析改变了正文，则只能保留两本。").font(.footnote)
-                }
-            } else if let sameTitle {
-                Section("同名但内容不同") {
-                    Text("书架已有《\(sameTitle.title)》。新版本将作为独立书籍保存，两本书的进度和批注互不影响。")
-                        .font(.footnote)
-                }
-            } else if canBatch {
-                Section {
-                    Text("批量导入时，其余书籍使用默认设置，遇到同名、重复、编码或分章异常时暂停确认。")
-                        .font(.footnote)
-                }
+                previewPage(preview: activePreview, error: error, sameTitle: sameTitle)
             }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .disabled(saving)
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 0) {
-                Divider()
-                HStack(spacing: 12) {
-                    if saving {
-                        ProgressView("正在保存")
-                            .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
-                    } else {
-                        Button(error == nil ? "跳过" : "跳过失败项") { skip(error) }
-                            .padding(.horizontal, 4)
-                        Spacer()
-                        if let activePreview, let duplicate {
-                            Button("更新原书目录") { save(activePreview, .replace(duplicate.id), false) }
-                            primary("保留两本") { save(activePreview, .keepBoth, false) }
-                        } else if let activePreview {
-                            if canBatch, sameTitle == nil {
-                                Button("批量导入") { save(activePreview, .add, true) }
-                                    .accessibilityLabel("导入本书及其余书籍")
-                            }
-                            primary(sameTitle == nil ? "导入本书" : "作为另一本导入") { save(activePreview, .add, false) }
-                                .accessibilityIdentifier("import.commit")
-                        }
-                    }
-                }
-                .font(.callout)
-                .padding(.horizontal, 16)
-                .frame(minHeight: FolioDesign.tapTarget + 8)
+        .folioModalOverlay(isPresented: $showDuplicate, title: "已导入相同原文件", closeTitle: "跳过",
+                           onClose: { skip(nil) }) {
+            if let activePreview, let duplicate {
+                duplicateActions(preview: activePreview, book: duplicate)
             }
-            .background(FolioColors.paper)
+        }
+        .sheet(item: $details) { destination in
+            detailPage(destination, preview: activePreview, sameTitle: sameTitle)
         }
         .task(id: options) {
             let request = options
@@ -349,6 +413,12 @@ private struct ImportPreviewPanel: View {
                 try Task.checkCancellation()
                 preview = result
                 previewError = nil
+                if duplicate != nil, !presentedDuplicate {
+                    presentedDuplicate = true
+                    showDuplicate = true
+                }
+                if FolioQA.isBoard("C2") { showEncoding(result.encoding) }
+                if FolioQA.isBoard("C3") { showRules() }
             } catch is CancellationError {
                 return
             } catch {
@@ -358,16 +428,380 @@ private struct ImportPreviewPanel: View {
             }
             ready = request
         }
+        .task(id: sameTitle?.id) {
+            if let sameTitle, let document = try? await library.document(sameTitle.id), !Task.isCancelled {
+                oldChapterCount = document.chapters.count
+            }
+        }
     }
 
-    private func primary(_ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label).fontWeight(.semibold)
-                .foregroundStyle(FolioColors.paper)
-                .padding(.horizontal, 12)
-                .frame(minHeight: FolioDesign.tapTarget)
-                .background(FolioColors.ink, in: RoundedRectangle(cornerRadius: FolioDesign.controlRadius))
+    private func previewPage(preview: PreparedBook?, error: ImportIssue?, sameTitle: Book?) -> some View {
+        VStack(spacing: 0) {
+            ShelfPanelHeader(title: "导入书籍", leadingIcon: "xmark", leadingTitle: saving ? "取消导入" : "关闭",
+                             back: close, actionTitle: error == nil ? "跳过" : "跳过失败项",
+                             action: { skip(error) }, enabled: !saving)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Button { details = .file } label: {
+                        sourceRow(preview, subtitle: [fileLabel, formattedBytes].joined(separator: "   ·   "))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 26)
+                    .padding(.bottom, 38)
+                    if total > 1 {
+                        Text("第 \(index + 1) 项，共 \(total) 项 · 剩余 \(total - index - 1) 项")
+                            .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                            .padding(.bottom, 18)
+                    }
+                    if source.format != .epub {
+                        sectionLabel("文本解析").padding(.bottom, 10)
+                        importRow("编码", value: encodingLabel(preview?.encoding)) { showEncoding(preview?.encoding) }
+                        if source.format == .txt {
+                            importRow("章节规则", value: options.rule.rawValue) { showRules() }
+                            if options.rule == .custom {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    TextField("章节正则", text: $options.pattern, axis: .vertical)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .accessibilityIdentifier("chapter.pattern")
+                                    Text("逐行完整匹配。例如 ^幕 [0-9]+ .+$")
+                                        .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                                }.padding(.vertical, 12)
+                                FolioDivider()
+                            }
+                            Toggle("过滤常见下载站广告行", isOn: $options.filterAds)
+                                .tint(FolioColors.accent)
+                                .font(.folio(16))
+                                .frame(minHeight: rowHeight)
+                            FolioDivider()
+                            if options.filterAds, let preview, preview.removedAds > 0 {
+                                Text("移除 \(preview.removedAds) 行，原文件仍可导出")
+                                    .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                                    .padding(.top, 8)
+                            }
+                        }
+                    }
+                    if let preview {
+                        parsedPreview(preview)
+                    } else if let error {
+                        Text(error.message)
+                            .font(.folio(15)).foregroundStyle(FolioColors.destructive)
+                            .padding(.top, 26)
+                    } else {
+                        ProgressView("正在解析").tint(FolioColors.accent)
+                            .frame(maxWidth: .infinity).padding(.top, 28)
+                    }
+                    if let saveError {
+                        Text(saveError).font(.folio(15)).foregroundStyle(FolioColors.destructive)
+                            .padding(.top, 15)
+                    }
+                    if duplicate != nil && !showDuplicate {
+                        Button("处理重复原文件") { showDuplicate = true }
+                            .font(.folio(16, .medium)).buttonStyle(.plain)
+                            .foregroundStyle(FolioColors.accent).padding(.top, 15)
+                    }
+                    if let sameTitle, preview != nil {
+                        Button("核对与《\(sameTitle.title)》的差异") { showComparison = true }
+                            .font(.folio(16, .medium)).buttonStyle(.plain)
+                            .foregroundStyle(FolioColors.accent).padding(.top, 15)
+                    }
+                    if canBatch, duplicate == nil, sameTitle == nil {
+                        Text("批量导入时，其余书籍使用默认设置，遇到同名、重复、编码或分章异常时暂停确认。")
+                            .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                            .padding(.top, 17)
+                    }
+                }
+                .padding(.horizontal, FolioDesign.inset)
+                .padding(.bottom, 18)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .disabled(saving)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                actionFooter {
+                    if saving {
+                        ProgressView("正在保存")
+                            .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
+                    } else if let preview {
+                        if duplicate != nil {
+                            ShelfActionButton(title: "处理重复原文件") { showDuplicate = true }
+                        } else if sameTitle != nil {
+                            ShelfActionButton(title: "核对版本") { showComparison = true }
+                        } else {
+                            if canBatch {
+                                ShelfActionButton(title: "批量导入", kind: .secondary) { save(preview, .add, true) }
+                                    .accessibilityLabel("导入本书及其余书籍")
+                            }
+                            ShelfActionButton(title: "导入本书") { save(preview, .add, false) }
+                                .accessibilityIdentifier("import.commit")
+                        }
+                    }
+                }
+            }
         }
-        .buttonStyle(.plain)
     }
+
+    private func parsedPreview(_ result: PreparedBook) -> some View {
+        let chapters = result.item.document.chapters
+        let warnings = result.report?.warnings ?? []
+        return VStack(alignment: .leading, spacing: 0) {
+            if let warning = result.encodingWarning {
+                Text(warning).font(.folio(14)).foregroundStyle(FolioColors.warning)
+                    .padding(.bottom, 18)
+            }
+            Button { details = .directory } label: {
+                HStack {
+                    sectionLabel("目录预览")
+                    Spacer(minLength: 8)
+                    Text("\(chapters.count) 章" + (warnings.isEmpty ? "" : "   ·   \(warnings.count) 处待核对"))
+                        .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                }
+                .frame(minHeight: FolioDesign.tapTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("review.C1")
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(chapters.prefix(2)) { chapter in
+                    Text(chapter.displayTitle).font(.folioSerif(16))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(16)
+            .background(FolioColors.surface.opacity(0.68), in: .rect(cornerRadius: 12))
+            if !result.excerpt.isEmpty {
+                sectionLabel("正文预览").padding(.top, 26)
+                Text(result.excerpt)
+                    .font(.folioSerif(14))
+                    .foregroundStyle(FolioColors.secondaryInk)
+                    .lineSpacing(6).lineLimit(5)
+                    .textSelection(.enabled)
+                    .padding(.top, 12)
+            }
+        }
+        .padding(.top, 24)
+    }
+
+    private func versionComparison(preview: PreparedBook, book: Book) -> some View {
+        VStack(spacing: 0) {
+            ShelfPanelHeader(title: "核对版本", leadingIcon: "chevron.backward", leadingTitle: "返回导入预览",
+                             back: { showComparison = false }, actionTitle: "跳过", action: { skip(nil) }, enabled: !saving)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("同名书籍，内容不同").font(.folioSerif(28, .black))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("review.C4")
+                    Text("两份原文件的内容有差异，导入后将分开保存。")
+                        .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                        .padding(.top, 12)
+                    sectionLabel("书架中的版本").padding(.top, 65)
+                    Button { details = .existing } label: {
+                        ShelfBookSummary(title: book.title,
+                                         subtitle: [book.position > 0 ? "已读 " + book.folioShelfStatus : book.folioShelfStatus,
+                                                    oldChapterCount.map { "\($0) 章" } ?? "", "\(book.marks.count) 条记录"]
+                                            .filter { !$0.isEmpty }.joined(separator: "   ·   "),
+                                         author: book.author, key: book.id, coverURL: library.coverURL(for: book.id)) {
+                            ShelfBookChevron()
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 22).padding(.bottom, 34)
+                    FolioDivider()
+                    sectionLabel("准备导入的版本").padding(.top, 33)
+                    Button { details = .file } label: {
+                        sourceRow(preview, subtitle: "\(fileLabel)   ·   \(preview.item.document.chapters.count) 章")
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 22)
+                    Text("原书的进度、书签和笔记都会保留在原书中。")
+                        .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                        .padding(.top, 50)
+                    if total > 1 {
+                        Text("第 \(index + 1) 项，共 \(total) 项 · 剩余 \(total - index - 1) 项")
+                            .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                            .padding(.top, 12)
+                    }
+                    if let saveError {
+                        Text(saveError).font(.folio(15)).foregroundStyle(FolioColors.destructive)
+                            .padding(.top, 15)
+                    }
+                }
+                .padding(.horizontal, FolioDesign.inset)
+                .padding(.top, 20)
+                .padding(.bottom, 18)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                actionFooter {
+                    if saving {
+                        ProgressView("正在保存")
+                            .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
+                    } else {
+                        ShelfActionButton(title: "保留两本") { save(preview, .add, false) }
+                            .accessibilityLabel("作为另一本导入")
+                            .accessibilityIdentifier("import.commit")
+                        Button("跳过此书") { skip(nil) }
+                            .buttonStyle(.plain).font(.folio(15, .medium))
+                            .foregroundStyle(FolioColors.secondaryInk)
+                            .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
+                    }
+                }
+            }
+        }
+    }
+
+    private func duplicateActions(preview: PreparedBook, book: Book) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("《\(book.title)》的原文件与书架中的版本一致。更新目录会保留原书的进度与批注；如果解析改变了正文，请保留两本。")
+                .font(.folio(14))
+                .foregroundStyle(FolioColors.secondaryInk)
+                .lineSpacing(5)
+                .padding(.top, 19)
+                .padding(.bottom, 26)
+                .accessibilityIdentifier("review.J2")
+            if saving {
+                ProgressView("正在保存").frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
+            } else {
+                ShelfActionButton(title: "更新原书目录") {
+                    showDuplicate = false
+                    save(preview, .replace(book.id), false)
+                }
+                ShelfActionButton(title: "保留两本", kind: .secondary) {
+                    showDuplicate = false
+                    save(preview, .keepBoth, false)
+                }
+            }
+        }
+        .padding(.horizontal, FolioDesign.inset)
+        .padding(.bottom, 15)
+    }
+
+    private var formattedBytes: String {
+        ByteCountFormatter.string(fromByteCount: Int64(source.data.count), countStyle: .file)
+    }
+
+    private func sourceRow(_ preview: PreparedBook?, subtitle: String) -> some View {
+        let title = preview?.item.book.title ?? (source.filename as NSString).deletingPathExtension
+        return ShelfBookSummary(title: title, subtitle: subtitle, author: preview?.item.book.author ?? "",
+                                key: source.digest, coverURL: duplicate.map { library.coverURL(for: $0.id) },
+                                imageData: preview?.cover) {
+            ShelfBookChevron()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(fileLabel)
+        .accessibilityValue([title, subtitle].filter { !$0.isEmpty }.joined(separator: "，"))
+        .accessibilityIdentifier("import.filename")
+    }
+
+    private func sectionLabel(_ title: String) -> some View {
+        Text(title).font(.folio(14, .medium)).foregroundStyle(FolioColors.accent)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func importRow(_ title: String, value: String, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 0) {
+            Button(action: action) {
+                HStack(spacing: 7) {
+                    Text(title).font(.folio(16))
+                    Spacer(minLength: 6)
+                    Text(value).font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                        .multilineTextAlignment(.trailing)
+                    Image(systemName: "chevron.forward")
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(FolioColors.secondaryInk)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: rowHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(value)
+            FolioDivider()
+        }
+    }
+
+    private func encodingLabel(_ encoding: TextEncoding?) -> String {
+        guard options.encoding == .automatic else { return options.encoding.rawValue }
+        return encoding.map { "自动 · " + $0.rawValue } ?? options.encoding.rawValue
+    }
+
+    private func showEncoding(_ detected: TextEncoding?) {
+        choose(title: "文本编码", cancelTitle: "完成", choices: TextEncoding.allCases.map { encoding in
+            FolioChoice(title: encoding.rawValue, subtitle: encoding == .automatic ? detected.map { "识别为 " + $0.rawValue } : nil,
+                        isSelected: options.encoding == encoding) {
+                options.encoding = encoding
+            }
+        })
+    }
+
+    private func showRules() {
+        choose(title: "章节规则", cancelTitle: "完成", choices: ChapterRule.folioChoices(selection: $options.rule))
+    }
+
+    private func detailPage(_ page: ImportDetails, preview: PreparedBook?, sameTitle: Book?) -> some View {
+        NavigationStack {
+            List {
+                switch page {
+                case .directory:
+                    if let preview {
+                        ChapterPreview(chapters: preview.item.document.chapters, report: preview.report, rule: options.rule)
+                    }
+                case .file:
+                    Section("原文件信息") {
+                        Text(fileLabel)
+                        Text(formattedBytes)
+                        Text(source.format.name)
+                    }
+                    if let preview {
+                        if !preview.excerpt.isEmpty {
+                            Section("正文预览") { Text(preview.excerpt).textSelection(.enabled) }
+                        }
+                        ChapterPreview(chapters: preview.item.document.chapters, report: preview.report, rule: options.rule)
+                    }
+                case .existing:
+                    if let sameTitle {
+                        Section("书架中的版本") {
+                            Text(sameTitle.title)
+                            Text(sameTitle.format.name)
+                            if let oldChapterCount { Text("\(oldChapterCount) 章") }
+                            Text(sameTitle.folioShelfStatus)
+                            Text("\(sameTitle.marks.count) 条阅读记录")
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(FolioColors.paper)
+            .folioPanelTitle(page == .directory ? "目录预览" : "版本信息")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { details = nil } }
+            }
+        }
+    }
+}
+
+extension ChapterRule {
+    static func folioChoices(selection: Binding<ChapterRule>) -> [FolioChoice] {
+        allCases.map { rule in
+            let presentation: (String, String)
+            switch rule {
+            case .automatic: presentation = ("book", "综合卷章编号、目录和正文判断")
+            case .numbered: presentation = ("list.bullet.rectangle", "按常见的章、节、回等标题识别")
+            case .none: presentation = ("doc.text", "将全文作为连续正文")
+            case .custom: presentation = ("pencil", "逐行匹配指定的标题格式")
+            }
+            return FolioChoice(title: rule.rawValue, icon: presentation.0, subtitle: presentation.1,
+                               isSelected: selection.wrappedValue == rule) {
+                selection.wrappedValue = rule
+            }
+        }
+    }
+}
+
+private func actionFooter<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    VStack(spacing: 8, content: content)
+        .padding(.horizontal, FolioDesign.inset)
+        .padding(.top, 8)
+        .padding(.bottom, 14)
+        .background(FolioColors.paper)
 }

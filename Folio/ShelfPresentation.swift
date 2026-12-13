@@ -21,21 +21,23 @@ struct ShelfReturnLocation: Hashable {
 }
 
 enum ShelfSort: String, CaseIterable {
-    case recent, title, progress
+    case recent, title, progress, author
 
     var label: String {
         switch self {
         case .recent: "最近阅读"
         case .title: "书名"
         case .progress: "阅读进度"
+        case .author: "作者"
         }
     }
 
     var actionIcon: String {
         switch self {
         case .recent: "clock"
-        case .title: "textformat"
-        case .progress: "chart.bar.xaxis"
+        case .title: "book"
+        case .progress: "gauge.with.dots.needle.33percent"
+        case .author: "pencil"
         }
     }
 
@@ -52,6 +54,10 @@ enum ShelfSort: String, CaseIterable {
                 if left.opened != right.opened { return left.opened > right.opened }
             case .progress:
                 if left.progress != right.progress { return left.progress > right.progress }
+            case .author:
+                if left.author.isEmpty != right.author.isEmpty { return !left.author.isEmpty }
+                let order = left.author.localizedStandardCompare(right.author)
+                if order != .orderedSame { return order == .orderedAscending }
             case .title:
                 break
             }
@@ -61,163 +67,319 @@ enum ShelfSort: String, CaseIterable {
     }
 }
 
+extension Book {
+    var folioShelfStatus: String {
+        switch ShelfReadingState(self) {
+        case .fullyRead: return "已读"
+        case .unopened, .noRecord: return "未读"
+        case .reading, .savedPosition, .reachedEnd:
+            if position > 0 { return progress.formatted(.percent.precision(.fractionLength(0))) }
+            return ShelfReadingState(self).label
+        case .opened:
+            if position > 0 { return progress.formatted(.percent.precision(.fractionLength(0))) }
+            return "已打开"
+        }
+    }
+}
+
+/// Original EPUB covers remain dynamic. Text-only books get a small, deterministic
+/// typographic cover derived from their own metadata, never a bundled sample cover.
+struct ShelfCover: View {
+    let title: String
+    var author = ""
+    var key = ""
+    var coverURL: URL? = nil
+    var imageData: Data? = nil
+    var pinned = false
+    @State private var image: UIImage?
+
+    private var palette: (Color, Color) {
+        let swatches: [(UInt32, UInt32)] = [
+            (0x2E5350, 0xD5E3D5), (0x304762, 0xE0E8F1), (0x8A4A34, 0xF4DEBD),
+            (0x36513D, 0xE3EACE), (0x263B55, 0xECD2A0), (0x854E4B, 0xF2DDCF)
+        ]
+        let seed = (key.isEmpty ? title : key).utf8.reduce(0) { ($0 * 31 + Int($1)) % 997 }
+        let pair = swatches[seed % swatches.count]
+        return (Self.rgb(pair.0), Self.rgb(pair.1))
+    }
+
+    static func rgb(_ v: UInt32) -> Color {
+        Color(red: Double(v >> 16 & 255) / 255, green: Double(v >> 8 & 255) / 255, blue: Double(v & 255) / 255)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+            } else {
+                let w = geometry.size.width
+                let h = geometry.size.height
+                let inset = max(5, w * 0.12)
+                let (base, ink) = palette
+                ZStack(alignment: .topLeading) {
+                    base
+                    RoundedRectangle(cornerRadius: 2).strokeBorder(ink.opacity(0.28), lineWidth: 0.6)
+                        .padding(inset * 0.67)
+                    VStack(alignment: .leading, spacing: h * 0.05) {
+                        Rectangle().fill(ink).frame(width: w * 0.18, height: 1)
+                        Text(title).font(.system(size: max(7, w * 0.15), weight: .semibold, design: .serif))
+                            .lineLimit(4).minimumScaleFactor(0.65)
+                        Spacer(minLength: 0)
+                        if !author.isEmpty {
+                            Text(author).font(.system(size: max(6, w * 0.10)))
+                                .lineLimit(1).minimumScaleFactor(0.65)
+                        }
+                    }
+                    .foregroundStyle(ink)
+                    .padding(inset)
+                }
+            }
+        }
+        .overlay(alignment: .leading) {
+            HStack(spacing: 0.5) {
+                Rectangle().fill(.black.opacity(0.19)).frame(width: 1.5)
+                Rectangle().fill(.white.opacity(0.18)).frame(width: 1)
+            }.padding(.leading, 3)
+        }
+        .overlay(alignment: .topTrailing) {
+            if pinned {
+                Image(systemName: "pin.fill")
+                    .font(.caption2)
+                    .foregroundStyle(FolioColors.ink)
+                    .padding(5)
+                    .background(FolioColors.paper, in: Circle())
+                    .padding(5)
+            }
+        }
+        .clipShape(.rect(cornerRadius: 5))
+        .shadow(color: .black.opacity(0.14), radius: 4, x: 1, y: 2)
+        .accessibilityHidden(true)
+        .task(id: coverURL) {
+            image = nil
+            if let imageData { image = UIImage(data: imageData); return }
+            guard let coverURL else { return }
+            let bitmap = await Task.detached(priority: .utility) { try? Data(contentsOf: coverURL, options: .mappedIfSafe) }.value
+            guard !Task.isCancelled else { return }
+            image = bitmap.flatMap { UIImage(data: $0) }
+        }
+        .onChange(of: imageData) { _, data in
+            if let data { image = UIImage(data: data) }
+            else if coverURL == nil { image = nil }
+        }
+    }
+}
+
 struct ShelfBookLabel: View {
     let book: Book
     let layout: ShelfLayout
     let coverURL: URL?
-    @State private var image: UIImage?
 
-    var body: some View {
-        Group {
-            if layout == .list { row }
-            else { cover }
-        }
-        .foregroundStyle(FolioColors.ink)
-        .contentShape(Rectangle())
+    private var cover: ShelfCover {
+        ShelfCover(title: book.title, author: book.author, key: book.id, coverURL: coverURL, pinned: book.pinned == true)
     }
 
     var progressLabel: String {
         let state = ShelfReadingState(book)
-        if state == .savedPosition || (state == .reading && book.position > 0) {
+        if book.position > 0 && state != .fullyRead {
             return state.label + " " + book.progress.formatted(.percent.precision(.fractionLength(0)))
         }
         return state.label
     }
 
-    private var row: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text(book.title)
-                        .font(.system(.title3, design: .serif))
-                        .lineLimit(2)
-                    pin
-                }
-                Text([book.author, book.format.name].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.footnote)
-                    .foregroundStyle(FolioColors.secondaryInk)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 6) {
-                Text(progressLabel).font(.footnote.monospacedDigit()).multilineTextAlignment(.trailing)
-                if book.position > 0 {
-                    GeometryReader { proxy in
-                        Capsule().fill(FolioColors.rule)
-                            .overlay(alignment: .leading) {
-                                Capsule().fill(FolioColors.ink).frame(width: proxy.size.width * book.progress)
-                            }
+    var body: some View {
+        Group {
+            if layout == .list {
+                HStack(spacing: 17) {
+                    cover.frame(width: 50, height: 70)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(book.title).font(.folio(17, .medium)).lineLimit(2)
+                        Text([book.author, book.folioShelfStatus].filter { !$0.isEmpty }.joined(separator: "   ·   "))
+                            .font(.folio(13))
+                            .foregroundStyle(FolioColors.secondaryInk)
+                            .lineLimit(2)
                     }
-                    .frame(width: 35, height: 2)
-                    .accessibilityHidden(true)
+                    Spacer(minLength: 0)
                 }
-            }
-        }
-        .padding(.vertical, 17)
-        .frame(minHeight: 75)
-    }
-
-    private var cover: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Color.clear
-                .aspectRatio(0.73, contentMode: .fit)
-                .overlay {
-                    if let image {
-                        GeometryReader { proxy in
-                            Image(uiImage: image).resizable().scaledToFit()
-                                .frame(width: proxy.size.width, height: proxy.size.height)
-                                .accessibilityHidden(true)
-                        }
-                    } else {
-                        fallbackCover
+                .padding(.vertical, 7.5)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    cover.aspectRatio(106.0 / 148.0, contentMode: .fit)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(book.title).font(.folio(15, .medium)).lineLimit(1)
+                        Text(book.folioShelfStatus).font(.folioNumber(12))
+                            .foregroundStyle(FolioColors.secondaryInk).lineLimit(1)
                     }
+                    .padding(.trailing, 27)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .background(FolioColors.surface)
-                .clipShape(.rect(cornerRadius: 4))
-                .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(FolioColors.rule) }
-                .overlay(alignment: .topTrailing) {
-                    if image != nil, book.pinned == true {
-                        pin.padding(6).background(FolioColors.paper, in: Circle()).padding(5)
-                    }
-                }
-            Text(book.title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(2, reservesSpace: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text([book.author, book.format.name].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.caption).foregroundStyle(FolioColors.secondaryInk).lineLimit(1)
-            Text(progressLabel).font(.caption.monospacedDigit()).lineLimit(2)
-        }
-        .task(id: coverURL) {
-            image = nil
-            guard let coverURL else { return }
-            let data = await Task.detached(priority: .utility) { try? Data(contentsOf: coverURL) }.value
-            guard !Task.isCancelled else { return }
-            image = data.flatMap { UIImage(data: $0) }
-        }
-    }
-
-    private var fallbackCover: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Capsule().fill(FolioColors.ink.opacity(0.55)).frame(width: 15, height: 2).accessibilityHidden(true)
-            Text(book.title)
-                .font(.system(.headline, design: .serif, weight: .semibold))
-                .lineLimit(4)
-                .minimumScaleFactor(0.75)
-            Spacer(minLength: 0)
-            HStack(spacing: 4) {
-                if !book.author.isEmpty { Text(book.author).font(.caption).lineLimit(1) }
-                Spacer(minLength: 0)
-                pin
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(11)
+        .foregroundStyle(FolioColors.ink)
+        .contentShape(Rectangle())
     }
+}
 
-    @ViewBuilder private var pin: some View {
-        if book.pinned == true {
-            Image(systemName: "pin.fill")
-                .font(.caption2)
-                .accessibilityHidden(true)
+/// Search, import and book operations use one compact title-and-cover row.
+struct ShelfBookSummary<Trailing: View>: View {
+    let title: String
+    var subtitle = ""
+    var author = ""
+    var key = ""
+    var coverURL: URL? = nil
+    var imageData: Data? = nil
+    var coverWidth: CGFloat = 55
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 18) {
+            ShelfCover(title: title, author: author, key: key, coverURL: coverURL, imageData: imageData)
+                .frame(width: coverWidth, height: coverWidth * 1.40)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.folioSerif(18, .bold))
+                    .foregroundStyle(FolioColors.ink)
+                    .lineLimit(2)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(.folio(14))
+                        .foregroundStyle(FolioColors.secondaryInk)
+                        .lineLimit(3)
+                }
+            }
+            Spacer(minLength: 4)
+            trailing()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+struct ShelfBookChevron: View {
+    var body: some View {
+        Image(systemName: "chevron.forward")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(FolioColors.secondaryInk)
+            .padding(.horizontal, 8)
+            .accessibilityHidden(true)
+    }
+}
+
+struct ShelfPanelHeader: View {
+    let title: String
+    let leadingIcon: String
+    let leadingTitle: String
+    let back: () -> Void
+    let actionTitle: String
+    let action: () -> Void
+    var enabled = true
+
+    var body: some View {
+        FolioPaperTopBar(title: title,
+                         back: leadingIcon == "chevron.backward" || leadingIcon == "chevron.left",
+                         closeLabel: leadingTitle, leadingIcon: leadingIcon, close: back) {
+            FolioPaperTopAction(title: actionTitle, action: action)
+                .disabled(!enabled)
+                .opacity(enabled ? 1 : 0.4)
+        }
+    }
+}
+
+struct ShelfActionButton: View {
+    let title: String
+    var kind: Kind = .primary
+    let action: () -> Void
+
+    enum Kind { case primary, secondary, destructive }
+
+    var body: some View {
+        switch kind {
+        case .primary:
+            Button(title, action: action).buttonStyle(FolioPrimaryButtonStyle())
+        case .secondary:
+            Button(title, action: action).buttonStyle(FolioSecondaryButtonStyle())
+        case .destructive:
+            Button(title, action: action).buttonStyle(FolioPrimaryButtonStyle(destructive: true))
         }
     }
 }
 
 struct BookMetadataEditor: View {
+    let book: Book
+    let coverURL: URL?
     let save: (String, String) -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
     @State private var author: String
-
     @State private var saveFailed = false
-    init(book: Book, save: @escaping (String, String) -> Bool) {
+
+    init(book: Book, coverURL: URL?, save: @escaping (String, String) -> Bool) {
+        self.book = book
+        self.coverURL = coverURL
         self.save = save
         _title = State(initialValue: book.title)
         _author = State(initialValue: book.author)
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                TextField("书名", text: $title)
-                TextField("作者", text: $author)
-                if saveFailed { Text("未保存，可重试。输入的内容仍在。").font(.footnote) }
-            }
-            .scrollContentBackground(.hidden)
-            .background(FolioColors.paper)
-            .folioPanelTitle("编辑书籍")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        if save(cleanTitle, author.trimmingCharacters(in: .whitespacesAndNewlines)) { dismiss() }
-                        else { saveFailed = true }
+        VStack(spacing: 0) {
+            ShelfPanelHeader(title: "编辑书籍", leadingIcon: "chevron.backward", leadingTitle: "取消",
+                             back: { dismiss() }, actionTitle: "保存", action: commit, enabled: !cleanTitle.isEmpty)
+                .accessibilityIdentifier("review.B5")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 31) {
+                    ShelfCover(title: book.title, author: book.author, key: book.id, coverURL: coverURL)
+                        .frame(width: 106, height: 148)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 51)
+                        .padding(.bottom, 18)
+                    field("书名", text: $title)
+                    field("作者", text: $author)
+                    Text("修改书架上显示的书名和作者，原文件保持不变。")
+                        .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if saveFailed {
+                        Text("未保存，可重试。输入的内容仍在。")
+                            .font(.folio(14)).foregroundStyle(FolioColors.destructive)
                     }
-                    .disabled(cleanTitle.isEmpty)
                 }
+                .padding(.horizontal, FolioDesign.inset)
+                .padding(.bottom, 18)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                ShelfActionButton(title: "保存", action: commit)
+                    .disabled(cleanTitle.isEmpty)
+                    .opacity(cleanTitle.isEmpty ? 0.45 : 1)
+                    .padding(.horizontal, FolioDesign.inset)
+                    .padding(.top, 10)
+                    .padding(.bottom, 14)
+                    .background(FolioColors.paper)
             }
         }
+        .background(FolioColors.paper.ignoresSafeArea())
+        .foregroundStyle(FolioColors.ink)
+    }
+
+    private func field(_ label: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Text(label).font(.folio(14, .medium)).foregroundStyle(FolioColors.secondaryInk)
+            TextField(label, text: text)
+                .font(.folio(16))
+                .padding(.horizontal, 15)
+                .padding(.vertical, 14)
+                .frame(minHeight: 56)
+                .background(FolioColors.panel, in: .rect(cornerRadius: 12))
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(FolioColors.rule) }
+                .accessibilityLabel(label)
+        }
+    }
+
+    private func commit() {
+        guard !cleanTitle.isEmpty else { return }
+        if save(cleanTitle, author.trimmingCharacters(in: .whitespacesAndNewlines)) { dismiss() }
+        else { saveFailed = true }
     }
 
     private var cleanTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }

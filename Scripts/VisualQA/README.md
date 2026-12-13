@@ -25,3 +25,26 @@ python3 Scripts/VisualQA/capture.py \
 在不支持 iOS 模拟器的主机上，可以用 `python3 -B -m unittest discover -s Scripts/VisualQA -v` 检查索引脚本和截图清单；这不会运行 Swift 测试或产出应用截图。
 
 Apple 参考：[Xcode 终端测试](https://developer.apple.com/documentation/xcode/running-tests-and-interpreting-results)、[XCTest 附件](https://developer.apple.com/documentation/xctest/adding-attachments-to-tests-activities-and-issues)、[Xcode 16.3 xcresulttool](https://developer.apple.com/documentation/xcode-release-notes/xcode-16_3-release-notes)、[测试进程环境变量](https://developer.apple.com/documentation/xcode/environment-variable-reference)。
+
+## 3.0：按 Figma 画板对照
+
+`boards.json` 记录原始设计的 78 张画板、Figma 节点 ID、PDF 页码和设计主题。每个独立 XCTest 使用隔离书架打开实际页面，核对控件或状态后拍照。C5 使用真实导入及跳过按钮；失败、延迟和确认等用测试输入触发实际业务页面。正式 Release 不编译样本书籍、程序化封面或测试启动路径，也不包含商业样本字体。
+
+```sh
+# 将 1/4 切换为 2/4、3/4、4/4，可在 CI 并行采集。
+python3 Scripts/VisualQA/capture.py --suite figma --shard 1/4 \
+  --device 'iPhone 17' --appearance light --output build/folio-v3-evidence-1
+# 修复特定页后单独重跑：
+python3 Scripts/VisualQA/capture.py --suite figma --board A1 --board H6 \
+  --device 'iPhone 17' --appearance light --output build/folio-v3-retest
+```
+
+iPhone 17 为设计画板的 402×874 pt。A6、H6 固定深色；单项索引中的 `effective_appearance` 记录实际主题，其他画板按系统外观设置。旧版 baseline 仍可通过默认模式采集。分片失败时脚本尽量保留同批已截图状态，退出非零并明确列出缺失状态。
+
+本地安装 Pillow 后可制作私有并排对照及缺失清单。HTML 链接本地原稿和模拟器截图，不复制、不上传图片。主题或宽高比不同只并排查看，不给出像素差。平均 RGB 差异仅供定位，不能替代逐页验收。
+
+```sh
+python3 Scripts/VisualQA/compare.py --evidence build/folio-shard-downloads \
+  --references /path/to/private/figma-reference-pngs \
+  --output build/folio-v3-comparison --require-complete
+```

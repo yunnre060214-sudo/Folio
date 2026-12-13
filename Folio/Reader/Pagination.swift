@@ -9,16 +9,24 @@ struct PageGeometry: Hashable, Sendable {
     var settings: ReadingSettings
     var footerSpace: CGFloat = 37
     var editorialFaces = EditorialFaces()
+    /// Rendering metrics used by the redesigned reader, not by the canonical text/offset mapper.
+    var folioChrome = false
 
     var leftMargin: CGFloat { min(settings.leftMargin, width / 5) }
     var rightMargin: CGFloat { min(settings.rightMargin, width / 5) }
     var bodyWidth: CGFloat { max(1, width - leftMargin - rightMargin) }
     var fullHeight: CGFloat { height + topInset + bottomInset }
-    var headerTop: CGFloat { height < 440 ? 8 : max(36, min(95, fullHeight * 0.133 - topInset)) }
-    var runningHeaderTop: CGFloat { height < 440 ? 6 : 16 }
-    var normalBodyTop: CGFloat { max(54, 82 - topInset) + (settings.topPadding ?? 0) }
+    var headerTop: CGFloat {
+        guard folioChrome else { return height < 440 ? 8 : max(36, min(95, fullHeight * 0.133 - topInset)) }
+        return height < 440 ? 12 : max(68, 133 - topInset)
+    }
+    var runningHeaderTop: CGFloat { height < 440 ? 6 : (folioChrome ? max(0, 63 - topInset) : 16) }
+    var normalBodyTop: CGFloat {
+        let leading: CGFloat = folioChrome && height >= 440 ? 124 : 82
+        return max(54, leading - topInset) + (settings.topPadding ?? 0)
+    }
     var bodyBottom: CGFloat { max(normalBodyTop + font.lineHeight + 8, height - footerSpace - (settings.bottomPadding ?? 0)) }
-    var numberFont: UIFont { editorialFaces.font(.display, size: 26) }
+    var numberFont: UIFont { editorialFaces.font(.display, size: folioChrome ? 15 : 26) }
     var titleFont: UIFont { editorialFaces.font(.display, size: 32) }
     var runningTitleFont: UIFont { editorialFaces.font(.runningTitle, size: 14) }
     var font: UIFont { settings.font(size: settings.size) }
@@ -39,11 +47,11 @@ struct PageGeometry: Hashable, Sendable {
         guard hasNumber || !title.isEmpty else {
             return Opening(headerY: headerTop, gap: 0, titleLines: 1, bodyY: normalBodyTop)
         }
-        let gap: CGFloat = hasNumber && !title.isEmpty ? (height < 500 ? 6 : 13) : 0
+        let gap: CGFloat = hasNumber && !title.isEmpty ? (height < 500 ? 6 : (folioChrome ? 23 : 13)) : 0
         let numberHeight = hasNumber ? ceil(numberFont.lineHeight) : 0
         let line = ceil(titleFont.lineHeight)
         let spacing = ReaderChapterTypography.titleLineSpacing
-        let clearance: CGFloat = height < 440 ? 9 : 19
+        let clearance: CGFloat = height < 440 ? 9 : (folioChrome ? 43 : 19)
         let bodyReserve = min(max(font.lineHeight * 2 + settings.lineSpacing + 4, 45),
                               max(font.lineHeight + 4, bodyBottom * 0.42))
         let limit = max(1, min(4, Int((bodyBottom - bodyReserve - headerTop - clearance
@@ -57,7 +65,7 @@ struct PageGeometry: Hashable, Sendable {
         let headerHeight = numberHeight + gap + titleHeight
         let y = titleOnly ? max(headerTop, (bodyBottom - headerHeight) * 0.40) : headerTop
         let floor = y + headerHeight + clearance
-        let midpoint = fullHeight / 2 - topInset - (font.lineHeight - font.ascender) / 2 + (settings.topPadding ?? 0)
+        let midpoint = fullHeight * (folioChrome ? 0.347 : 0.5) - topInset - (font.lineHeight - font.ascender) / 2 + (settings.topPadding ?? 0)
         let ideal = short || height < 440 ? floor + (settings.topPadding ?? 0) : midpoint
         return Opening(headerY: y, gap: gap, titleLines: limit,
                        bodyY: min(bodyBottom - font.lineHeight - 4, max(normalBodyTop, ideal, floor)))
@@ -515,13 +523,17 @@ struct Pagination: @unchecked Sendable {
             }
         }
         if let searchMatch, let local = overlap(of: searchMatch.location, end: NSMaxRange(searchMatch), with: range) {
-            result.addAttribute(.backgroundColor, value: paper.searchHighlight, range: local)
+            result.addAttribute(.backgroundColor, value: geometry.folioChrome ? ReaderOverlayPalette.search(on: paper) : paper.searchHighlight, range: local)
             if increasedContrast { result.addAttribute(.underlineStyle, value: NSUnderlineStyle.double.rawValue, range: local) }
         }
         if let selectedRange, let local = overlap(of: selectedRange.location, end: NSMaxRange(selectedRange), with: range) {
-            result.addAttribute(.backgroundColor, value: paper.ink.withAlphaComponent(0.28), range: local)
+            result.addAttribute(.backgroundColor, value: geometry.folioChrome ? ReaderOverlayPalette.selection(on: paper) : paper.ink.withAlphaComponent(0.28), range: local)
         }
         return result
+    }
+
+    func displaySelection(on page: Int, sourceRange: NSRange) -> NSRange? {
+        overlap(of: sourceRange.location, end: NSMaxRange(sourceRange), with: pages[page])
     }
 
     private func overlap(of offset: Int, end: Int, with page: NSRange) -> NSRange? {
@@ -725,7 +737,11 @@ struct PageText: UIViewRepresentable {
     var beginCrossPageSelection: (NSRange) -> Void
     var selectEndpoint: (NSRange) -> Void
     var selectionChanged: (NSRange?) -> Void
-    var captureStart: (NSRange) -> Void
+    var captureStart: (NSRange, CGRect?) -> Void
+    var reportSelectionBounds: (CGRect?) -> Void
+    var initialReviewRange: NSRange? = nil
+
+    private var geometryUsesFolioChrome: Bool { pagination.geometry.folioChrome }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -750,7 +766,7 @@ struct PageText: UIViewRepresentable {
         coordinator.parent = self
         view.setPageSize(size)
         let textView = view.textView
-        textView.tintColor = paper.ink
+        textView.tintColor = geometryUsesFolioChrome ? ReaderOverlayPalette.accent(on: paper) : paper.ink
         if previous.selectionEpoch != selectionEpoch {
             textView.selectedRange = NSRange(location: 0, length: 0)
             textView.resignFirstResponder()
@@ -760,7 +776,8 @@ struct PageText: UIViewRepresentable {
             textView.isUserInteractionEnabled = !selectingAcrossPages
         }
         let sameText = coordinator.didRender && previous.pagination.id == pagination.id && previous.index == index
-        let sameDecorations = previous.marks == marks && previous.searchMatch == searchMatch && previous.selectedRange == selectedRange
+        let sameDecorations = previous.marks == marks && previous.searchMatch == searchMatch
+            && previous.selectedRange == selectedRange && previous.initialReviewRange == initialReviewRange
         guard !sameText || !sameDecorations || previous.paper != paper || previous.increasedContrast != increasedContrast else { return }
         coordinator.didRender = true
         let content = pagination.attributedPage(index, marks: marks, paper: paper, searchMatch: searchMatch,
@@ -772,6 +789,15 @@ struct PageText: UIViewRepresentable {
             textView.setContentOffset(.zero, animated: false)
             textView.layoutManager.ensureLayout(for: textView.textContainer)
         }
+        #if DEBUG && targetEnvironment(simulator)
+        if let initialReviewRange, previous.initialReviewRange == nil || !sameText,
+           let local = pagination.displaySelection(on: index, sourceRange: initialReviewRange) {
+            textView.becomeFirstResponder()
+            textView.selectedRange = local
+            let bounds = Coordinator.selectionBounds(textView)
+            DispatchQueue.main.async { [weak coordinator] in coordinator?.parent.reportSelectionBounds(bounds) }
+        }
+        #endif
     }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
@@ -796,7 +822,7 @@ struct PageText: UIViewRepresentable {
                     text.becomeFirstResponder()
                     text.selectedRange = start
                 }
-                parent.captureStart(start)
+                parent.captureStart(start, Self.selectionBounds(text))
             }
         }
 
@@ -807,7 +833,21 @@ struct PageText: UIViewRepresentable {
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             let selected: NSRange? = textView.selectedRange.length > 0 ? textView.selectedRange : nil
-            DispatchQueue.main.async { self.parent.selectionChanged(selected) }
+            let bounds = Self.selectionBounds(textView)
+            let epoch = parent.selectionEpoch
+            DispatchQueue.main.async {
+                guard epoch == self.parent.selectionEpoch else { return }
+                self.parent.selectionChanged(selected)
+                self.parent.reportSelectionBounds(bounds)
+            }
+        }
+
+        static func selectionBounds(_ textView: UITextView) -> CGRect? {
+            guard textView.selectedRange.length > 0, let selected = textView.selectedTextRange else { return nil }
+            let bounds = textView.selectionRects(for: selected)
+                .map(\.rect).filter { !$0.isEmpty && !$0.isInfinite && !$0.isNull }
+                .reduce(CGRect.null) { $0.union($1) }
+            return bounds.isNull ? nil : bounds
         }
 
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
@@ -824,6 +864,8 @@ struct PageText: UIViewRepresentable {
 
         private func menu(for range: NSRange, in textView: UITextView,
                           suggestedActions: [UIMenuElement]) -> UIMenu? {
+            // Folio renders its own opaque edit strip; UIKit still owns the handles and cursor.
+            if parent.geometryUsesFolioChrome { return UIMenu(children: []) }
             guard range.length > 0, range.location != NSNotFound else { return nil }
             guard let text = textView.attributedText, range.location >= 0, range.location <= text.length,
                   range.length <= text.length - range.location else { return nil }

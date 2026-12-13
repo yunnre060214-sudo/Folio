@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 NAME_PREFIX = "folio-vqa-"
 TEST_CLASS = "FolioUITests/FolioVisualBaselineTests"
+REVIEW_CLASS = "FolioUITests/FolioVisualReviewTests"
 PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 PNG_END = b"\x00\x00\x00\x00IEND\xaeB\x60\x82"
 
@@ -58,7 +59,33 @@ def pixel_size(data):
     return size
 
 
-def export_screenshots(raw, destination, states):
+def choose_states(suite, shard=None, boards=None):
+    if suite == "legacy":
+        if shard or boards:
+            raise ValueError("--shard and --board require --suite figma")
+        return json.loads((HERE / "states.json").read_text(encoding="utf-8"))
+    states = json.loads((HERE / "boards.json").read_text(encoding="utf-8"))
+    if shard and boards:
+        raise ValueError("Choose --shard or --board, not both")
+    if boards:
+        if len(boards) != len(set(boards)) or not set(boards) <= states.keys():
+            raise ValueError("Select unique known Figma board IDs, e.g. --board A1 --board H6")
+        return {board: states[board] for board in boards}
+    if shard:
+        if not re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", shard):
+            raise ValueError("--shard must be one-based N/TOTAL, e.g. 1/4")
+        current, total = map(int, shard.split("/"))
+        if not 1 <= current <= total <= len(states):
+            raise ValueError("Shard number must be within the number of shards")
+        # Distribute remainder among the first shards (20/20/19/19 for 78 boards / 4).
+        size, extra = divmod(len(states), total)
+        start = (current - 1) * size + min(current - 1, extra)
+        stop = start + size + (current <= extra)
+        return dict(list(states.items())[start:stop])
+    return states
+
+
+def export_screenshots(raw, destination, states, allow_incomplete=False):
     manifest = json.loads((raw / "manifest.json").read_text(encoding="utf-8"))
     by_state = {}
     for test in manifest:
@@ -67,7 +94,7 @@ def export_screenshots(raw, destination, states):
             if not name.startswith(NAME_PREFIX) or attachment.get("isAssociatedWithFailure", False):
                 continue
             # xcresulttool can append a suffix and extension to the human-readable name.
-            slug = re.match(r"^([a-z0-9-]+)", name[len(NAME_PREFIX):])
+            slug = re.match(r"^([A-Za-z0-9-]+)", name[len(NAME_PREFIX):])
             slug = slug.group(1) if slug else ""
             if slug not in states or slug in by_state:
                 raise ValueError(f"Unexpected or duplicate named screenshot: {name!r}")
@@ -77,9 +104,10 @@ def export_screenshots(raw, destination, states):
                 raise ValueError(f"Invalid exported attachment filename: {filename!r}")
             data = source.read_bytes()
             width, height = pixel_size(data)
+            registration = states[slug] if isinstance(states[slug], dict) else {"description": states[slug]}
             by_state[slug] = (data, {
+                **registration,
                 "state": slug,
-                "description": states[slug],
                 "file": f"screenshots/{slug}.png",
                 "width": width,
                 "height": height,
@@ -90,15 +118,17 @@ def export_screenshots(raw, destination, states):
             })
 
     missing = states.keys() - by_state.keys()
-    if missing:
+    if missing and not allow_incomplete:
         raise ValueError("Missing screenshot states: " + ", ".join(sorted(missing)))
     dimensions = {(entry[1]["width"], entry[1]["height"]) for entry in by_state.values()}
-    if len(dimensions) != 1:
+    if len(dimensions) > 1:
         raise ValueError(f"Mixed dimensions in a single simulator run: {sorted(dimensions)}")
 
     destination.mkdir()
     result = []
     for slug in states:
+        if slug not in by_state:
+            continue
         data, metadata = by_state[slug]
         (destination / f"{slug}.png").write_bytes(data)
         result.append(metadata)
@@ -109,7 +139,7 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def capture_on_device(id_, appearance, out, derived, metadata, states):
+def capture_on_device(id_, appearance, out, derived, metadata, states, suite):
     run("xcrun", "simctl", "ui", id_, "appearance", appearance)
     observed = run("xcrun", "simctl", "ui", id_, "appearance", capture=True).strip().lower()
     if observed != appearance:
@@ -121,8 +151,15 @@ def capture_on_device(id_, appearance, out, derived, metadata, states):
                "-configuration", "Debug", "-destination", f"id={id_}", "-destination-timeout", "120",
                "-derivedDataPath", str(derived), "-resultBundlePath", str(bundle),
                "-parallel-testing-enabled", "NO", "-test-timeouts-enabled", "YES",
-               f"-only-testing:{TEST_CLASS}", "CODE_SIGNING_ALLOWED=NO"]
-    env = {**os.environ, "TEST_RUNNER_FOLIO_VISUAL_QA": "1"}
+               "CODE_SIGNING_ALLOWED=NO"]
+    env = {k: value for k, value in os.environ.items()
+           if k not in ("TEST_RUNNER_FOLIO_VISUAL_QA", "TEST_RUNNER_FOLIO_VISUAL_REVIEW")}
+    if suite == "figma":
+        env["TEST_RUNNER_FOLIO_VISUAL_REVIEW"] = "1"
+        command += [f"-only-testing:{REVIEW_CLASS}/test{board}" for board in states]
+    else:
+        env["TEST_RUNNER_FOLIO_VISUAL_QA"] = "1"
+        command.append(f"-only-testing:{TEST_CLASS}")
     with (out / "xcodebuild.log").open("w", encoding="utf-8") as log:
         with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, encoding="utf-8", errors="replace") as test:
@@ -130,20 +167,33 @@ def capture_on_device(id_, appearance, out, derived, metadata, states):
                 log.write(line)
                 print(line, end="", flush=True)
             status = test.wait()
-    if status:
-        raise ValueError(f"XCTest exited {status}, inspect {out / 'xcodebuild.log'} and {bundle}")
-
     raw = out / "raw-attachments"
-    raw.mkdir()
-    run("xcrun", "xcresulttool", "export", "attachments", "--path", str(bundle), "--output-path", str(raw))
-    screenshots = export_screenshots(raw, out / "screenshots", states)
-    index = {**metadata, "appearance": appearance, "simulator_udid": id_, "source": "XCUIScreen.main.screenshot",
-             "result_bundle": bundle.name, "screenshots": screenshots}
+    screenshots = []
+    try:
+        raw.mkdir()
+        run("xcrun", "xcresulttool", "export", "attachments", "--path", str(bundle), "--output-path", str(raw))
+        screenshots = export_screenshots(raw, out / "screenshots", states, allow_incomplete=bool(status))
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        if not status:
+            raise
+        print(f"Could not export partial XCTest attachments: {error}", file=sys.stderr)
+    for shot in screenshots:
+        fixed = suite == "figma" and shot["state"] in ("A6", "H6")
+        shot["effective_appearance"] = "dark" if fixed else appearance
+        shot["appearance_source"] = "fixture_fixed_dark" if fixed else "simulator_system"
+    missing = sorted(states.keys() - {shot["state"] for shot in screenshots})
+    index = {**metadata, "suite": suite, "appearance": appearance, "simulator_udid": id_,
+             "source": "XCUIScreen.main.screenshot", "result_bundle": bundle.name,
+             "xctest_exit_code": status, "missing_states": missing, "screenshots": screenshots,
+             "capture_complete": not (status or missing)}
     write_json(out / "index.json", index)
     print(f"Exported {len(screenshots)} XCTest captures to {out}", flush=True)
+    if status or missing:
+        raise ValueError(f"XCTest exited {status}; missing boards: {', '.join(missing)}. "
+                         f"Inspect {out / 'xcodebuild.log'} and {bundle}.")
 
 
-def run_suite(phones, appearances, out, states):
+def run_suite(phones, appearances, out, states, suite, shard):
     # Fail early on tools and do not install/upgrade packages or SDKs as a side effect.
     if not shutil.which("xcodegen"):
         raise ValueError("Install XcodeGen, the same prerequisite as Scripts/build-ipa.sh.")
@@ -165,16 +215,17 @@ def run_suite(phones, appearances, out, states):
             run("xcrun", "simctl", "status_bar", id_, "override", "--time", "9:41",
                 "--dataNetwork", "wifi", "--wifiMode", "active", "--wifiBars", "3",
                 "--cellularMode", "active", "--cellularBars", "4",
-                "--batteryState", "unplugged", "--batteryLevel", "100")
+                "--batteryState", "charged", "--batteryLevel", "100")
             for appearance in appearances:
                 run_out = out / key / appearance
-                capture_on_device(id_, appearance, run_out, ROOT / "build" / "visual-qa", metadata, states)
+                capture_on_device(id_, appearance, run_out, ROOT / "build" / "visual-qa", metadata, states, suite)
                 summary.append(str((run_out / "index.json").relative_to(out)))
         finally:
             # Only clean up the fresh simulator created by this invocation, never the selected reference device.
             subprocess.run(["xcrun", "simctl", "shutdown", id_], check=False)
             subprocess.run(["xcrun", "simctl", "delete", id_], check=False)
-    write_json(out / "index.json", {"state_count_per_run": len(states), "run_indexes": summary,
+    write_json(out / "index.json", {"suite": suite, "shard": shard, "state_count_per_run": len(states),
+                                   "states": list(states), "run_indexes": summary,
                                    "figma_comparison": "not_performed"})
 
 
@@ -184,6 +235,10 @@ def main():
     parser.add_argument("--device", action="append", help="Installed iPhone name or UDID, repeat for each size")
     parser.add_argument("--appearance", choices=["light", "dark", "both"], default="both")
     parser.add_argument("--output", type=Path, help="New output directory (must not already exist)")
+    parser.add_argument("--suite", choices=["legacy", "figma"], default="legacy",
+                        help="Legacy baseline checks or the 78 native Figma comparison states")
+    parser.add_argument("--shard", help="Run one N/TOTAL shard of the Figma suite")
+    parser.add_argument("--board", action="append", help="Run selected Figma board IDs (repeatable)")
     args = parser.parse_args()
     if not args.list_devices and (not args.device or args.output is None):
         parser.error("capture requires --device and --output")
@@ -197,8 +252,8 @@ def main():
             return 0 if phones else 1
         selected = select_devices(phones, args.device)
         appearances = ["light", "dark"] if args.appearance == "both" else [args.appearance]
-        states = json.loads((HERE / "states.json").read_text(encoding="utf-8"))
-        run_suite(selected, appearances, args.output.resolve(), states)
+        states = choose_states(args.suite, args.shard, args.board)
+        run_suite(selected, appearances, args.output.resolve(), states, args.suite, args.shard)
         return 0
     except (OSError, ValueError, KeyError, struct.error, subprocess.CalledProcessError) as error:
         print(f"Visual QA failed: {error}", file=sys.stderr)

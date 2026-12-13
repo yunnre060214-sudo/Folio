@@ -6,3 +6,7 @@ dist/
 __pycache__/
 
 Tools/Markup/node_modules/
+
+# Original, SHA-pinned CJK assets prepared by XcodeGen.
+Folio/Typography/NotoSansSC.ttf
+Folio/Typography/NotoSerifSC.ttf

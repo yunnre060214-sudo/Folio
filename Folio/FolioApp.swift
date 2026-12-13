@@ -29,7 +29,7 @@ struct FolioApp: App {
                 .defaultAppStorage(Self.shelfDefaults)
                 .folioOptionHost()
                 .environmentObject(library)
-                .tint(FolioColors.ink)
+                .tint(FolioColors.accent)
                 .folioInterfaceAppearance(library.appearance.interface)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background { library.flushOnBackground() }
@@ -56,8 +56,7 @@ struct Shelf: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.folioOptions) private var options
     @FocusState private var searchFocused: Bool
-    @ScaledMetric(relativeTo: .body) private var coverWidth = 103.0
-    @ScaledMetric(relativeTo: .largeTitle) private var wordmarkSize = 42.0
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showImporter = false
     @State private var showSettings = false
     @State private var showSearch = false
@@ -69,6 +68,11 @@ struct Shelf: View {
     @State private var readingPath: [ReadingSession] = []
     @State private var exportFile: ShelfExport?
     @State private var editingBook: Book?
+    @State private var actionBook: Book?
+    @State private var deletingBook: Book?
+    @State private var heroChapter = ""
+    @State private var didOpenReview = false
+    @State private var reopenImporter = false
     @State private var didAutoread = false
     @State private var openingBook = false
     @State private var openTask: Task<Void, Never>?
@@ -82,7 +86,7 @@ struct Shelf: View {
     @State private var editedTitle: String?
     @AccessibilityFocusState private var focusedBookID: String?
     @AppStorage("folio.activeBook") private var activeBook = ""
-    @AppStorage("folio.shelf.layout") private var layout = ShelfLayout.list
+    @AppStorage("folio.shelf.layout") private var layout = ShelfLayout.covers
     @AppStorage("folio.shelf.sort") private var sort = ShelfSort.recent
 
     private struct ShelfExport: Identifiable {
@@ -130,23 +134,29 @@ struct Shelf: View {
     }
 
     private var shelf: some View {
-        let books = sort.books(library.books, matching: query)
+        let books = sort.books(library.books, matching: showSearch ? query : "")
+        let hero = continueBook
         return VStack(alignment: .leading, spacing: 0) {
-            header(lastReadBook: books.first(where: { $0.id == lastReadBookID }))
-            if library.books.isEmpty {
-                emptyShelf
+            if showSearch {
+                searchPage(books)
             } else {
-                shelfControls(count: books.count)
-                if showSearch { searchField.transition(.opacity) }
-                FolioDivider()
-                    .padding(.horizontal, FolioDesign.inset)
-                if books.isEmpty {
-                    shelfPlaceholder("没有匹配的书籍", icon: "magnifyingglass", action: "清空搜索", detail: "可用书名或作者搜索；清空后返回完整书架。") {
-                        query = ""
-                        searchFocused = false
-                    }
+                header
+                if library.books.isEmpty {
+                    emptyShelf
                 } else {
-                    bookCollection(books)
+                    bookCollection(books, hero: hero)
+                        .id("shelf-main")
+                }
+            }
+        }
+        .task(id: hero.map { HeroLocation(id: $0.id, position: $0.position) }) {
+            heroChapter = ""
+            guard let hero, readingPath.isEmpty else { return }
+            if let document = try? await library.document(hero.id), !Task.isCancelled {
+                let index = document.chapters.lastIndex { $0.start <= hero.position } ?? 0
+                if document.chapters.indices.contains(index) {
+                    let chapter = document.chapters[index]
+                    heroChapter = [chapter.number, chapter.title].filter { !$0.isEmpty }.joined(separator: "  ")
                 }
             }
         }
@@ -178,11 +188,11 @@ struct Shelf: View {
             }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: types, allowsMultipleSelection: true, onCompletion: importBooks)
-        .sheet(isPresented: $showSettings, onDismiss: presentPendingImports) {
+        .fullScreenCover(isPresented: $showSettings, onDismiss: presentPendingImports) {
             SettingsPanel().folioOptionHost()
         }
-        .sheet(item: $editingBook, onDismiss: presentPendingImports) { book in
-            BookMetadataEditor(book: book) { title, author in
+        .fullScreenCover(item: $editingBook, onDismiss: presentPendingImports) { book in
+            BookMetadataEditor(book: book, coverURL: library.coverURL(for: book.id)) { title, author in
                 let saved = library.change(book.id) {
                     $0.title = title
                     $0.author = author
@@ -191,11 +201,21 @@ struct Shelf: View {
                 return saved
             }
         }
-        .sheet(item: $importRequest, onDismiss: finishImport) { request in
-            ImportReview(request: request) { importedBookToOpen = $0 }
+        .fullScreenCover(item: $importRequest, onDismiss: finishImport) { request in
+            ImportReview(request: request, finished: { importedBookToOpen = $0 }, reselect: { reopenImporter = true })
         }
         .sheet(item: $exportFile, onDismiss: presentPendingImports) { file in
             ShelfShareSheet(url: file.url) { exportFile = nil }
+        }
+        .folioModalOverlay(isPresented: Binding(get: { actionBook != nil }, set: { if !$0 { actionBook = nil } }),
+                           title: "书籍操作") {
+            if let book = actionBook { bookActions(book) }
+        }
+        .folioConfirmation(isPresented: Binding(get: { deletingBook != nil }, set: { if !$0 { deletingBook = nil } }),
+                           title: "删除《\(deletingBook?.title ?? "")》？",
+                           detail: "将同时删除这本书的阅读进度、书签、划线和笔记。删除后无法撤销。「文件」中的源文件不受影响。",
+                           confirm: "删除书籍", confirmationTitleID: "删除书籍及其阅读记录？") { [deletingBook] in
+            if let item = deletingBook, let current = library.book(item.id) { library.remove(current) }
         }
         .folioErrors(library)
         .onAppear {
@@ -205,31 +225,41 @@ struct Shelf: View {
         .task {
             guard !didAutoread else { return }
             didAutoread = true
+            if runShelfReview() { return }
             if let book = library.book(activeBook) { open(book) }
             else { activeBook = "" }
         }
     }
 
-    private func header(lastReadBook: Book?) -> some View {
-        HStack(spacing: 4) {
+    private struct HeroLocation: Equatable { let id: String; let position: Int }
+
+    private var continueBook: Book? {
+        if let lastReadBookID, let justOpened = library.book(lastReadBookID) { return justOpened }
+        return library.books.lazy.filter {
+            $0.readerOpened == true || $0.position > 0 || $0.chapterReadCoverage?.spans.isEmpty == false
+        }.max { lhs, rhs in
+            lhs.opened == rhs.opened ? lhs.id > rhs.id : lhs.opened < rhs.opened
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
             Text("Folio")
-                .font(Font(library.editorialFaces.font(.display, size: min(wordmarkSize, 64))))
-                .tracking(-1)
+                .font(library.editorialFaces.hasDisplay
+                      ? .custom(EditorialFaces.Role.display.rawValue, size: 46, relativeTo: .largeTitle)
+                      : .folioBrand(46, .medium))
+                .tracking(-0.9)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.65)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("shelf.brand")
-            Spacer()
-            if let book = lastReadBook, !openingBook {
-                Button {
-                    searchFocused = false
-                    pendingLocateBookID = book.id
-                } label: { FolioIcon("location") }
-                .accessibilityLabel("定位刚才阅读的书")
-                .accessibilityHint(book.title)
-                .accessibilityIdentifier("shelf.locateLastRead")
+            Spacer(minLength: 2)
+            if let book = continueBook, lastReadBookID == book.id {
+                locateButton(book)
             }
-            Button { showSettings = true } label: { FolioIcon("gearshape") }
+            Button { beginSearch() } label: { shelfIcon("magnifyingglass") }
+                .accessibilityLabel("搜索书架")
+            Button { showSettings = true } label: { shelfIcon("gearshape") }
                 .accessibilityLabel("阅读设置")
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.arguments.contains("-folio-test-import-review") {
@@ -238,105 +268,188 @@ struct Shelf: View {
                 }.accessibilityIdentifier("test.import")
             }
             #endif
-            Button { showImporter = true } label: { FolioIcon("plus") }
-                .accessibilityLabel("导入书籍")
+            Button { showImporter = true } label: {
+                shelfIcon("plus")
+                    .foregroundStyle(FolioColors.onAccent)
+                    .background(FolioColors.primaryFill, in: Circle())
+            }
+            .accessibilityLabel("导入书籍")
         }
         .buttonStyle(.plain)
-        .padding(.leading, FolioDesign.inset)
-        .padding(.trailing, FolioDesign.inset - 8)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
+        .padding(.horizontal, FolioDesign.inset)
+        .padding(.top, 6)
+        .padding(.bottom, 16)
+    }
+
+    private func shelfIcon(_ name: String, size: CGFloat = 19) -> some View {
+        Image(systemName: name)
+            .font(.system(size: size, weight: .regular))
+            .frame(width: FolioDesign.tapTarget, height: FolioDesign.tapTarget)
+            .contentShape(Rectangle())
+    }
+
+    private func locateButton(_ book: Book) -> some View {
+        Button {
+            searchFocused = false
+            pendingLocateBookID = book.id
+        } label: {
+            shelfIcon("location", size: 16)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("定位刚才阅读的书")
+        .accessibilityHint(book.title)
+        .accessibilityIdentifier("shelf.locateLastRead")
     }
 
     private var emptyShelf: some View {
-        shelfPlaceholder("书架为空", icon: "books.vertical", action: "导入书籍", detail: "TXT、EPUB、Markdown、ZIP") {
-            showImporter = true
-        }
-    }
-
-    private func shelfPlaceholder(_ title: String, icon: String, action: String, detail: String? = nil,
-                                  perform: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Image(systemName: icon).font(.system(size: 32, weight: .light)).accessibilityHidden(true)
-            Text(title).font(.title2.weight(.medium)).accessibilityAddTraits(.isHeader)
-            if let detail { Text(detail).font(.footnote) }
-            Button(action: perform) {
-                Text(action)
-                    .font(.callout.weight(.semibold))
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: FolioDesign.tapTarget)
-                    .foregroundStyle(FolioColors.paper)
-                    .background(FolioColors.ink, in: RoundedRectangle(cornerRadius: FolioDesign.controlRadius))
+        ScrollView {
+            VStack(spacing: 0) {
+                GeometryReader { geometry in
+                    Image("ShelfLandscape").resizable().scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height).clipped()
+                        .accessibilityHidden(true)
+                }
+                .aspectRatio(402.0 / 227.0, contentMode: .fit)
+                .padding(.top, 69)
+                Text("导入第一本书").font(.folioSerif(28, .black))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("review.B6")
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 55)
+                Text("从「文件」选取 TXT、EPUB、Markdown 或 ZIP，导入后即可离线阅读。")
+                    .font(.folio(15))
+                    .foregroundStyle(FolioColors.secondaryInk)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(6)
+                    .frame(maxWidth: 326)
+                    .padding(.horizontal, FolioDesign.inset)
+                    .padding(.top, 25)
+                ShelfActionButton(title: "导入书籍") { showImporter = true }
+                    .frame(maxWidth: 200)
+                    .padding(.top, 54)
+                    .padding(.bottom, 32)
             }
-            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .padding(.horizontal, FolioDesign.inset)
-        .padding(.bottom, 76)
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private func shelfControls(count: Int) -> some View {
-        HStack(spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(showSearch ? "搜索结果" : "书架").font(.headline)
-                Text("\(count) 本").font(.footnote.monospacedDigit())
+        HStack(spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("书架").font(.folioSerif(22, .semibold))
+                Text(count.formatted()).font(.folioNumber(17, .medium))
                     .foregroundStyle(FolioColors.secondaryInk)
             }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(showSearch ? "找到 \(count) 本书" : "书架有 \(count) 本书")
-            Spacer()
-            Button {
-                if showSearch {
-                    searchFocused = false
-                    query = ""
-                    if let id = beforeShelfSearch {
-                        pendingShelfRestore = ShelfReturnLocation(anchorID: id, openedBookID: id)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("书架有 \(count) 本书")
+            .accessibilityIdentifier(FolioQA.isBoard("A1", "B1", "H6") ? "review.\(FolioQA.board ?? "")" : "shelf.count")
+            Spacer(minLength: 0)
+            Button(action: showSort) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 11) {
+                        Text(sort.label).font(.folio(15)).foregroundStyle(FolioColors.secondaryInk).fixedSize()
+                        shelfIcon("line.3.horizontal.decrease", size: 17)
                     }
-                    beforeShelfSearch = nil
-                } else { beforeShelfSearch = visibleShelfAnchor ?? shelfPosition }
-                focusNewSearch = !showSearch
-                withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) { showSearch.toggle() }
-            } label: {
-                FolioIcon(showSearch ? "xmark" : "magnifyingglass")
-            }
-            .accessibilityLabel(showSearch ? "关闭书架搜索" : "搜索书架")
-            Button {
-                searchFocused = false
-                withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) { layout = layout.alternate }
-            } label: {
-                FolioIcon(layout.alternate.icon)
-            }
-            .accessibilityLabel("切换到\(layout.alternate.title)模式")
-            Button {
-                searchFocused = false
-                options(title: "书架排序", choices: ShelfSort.allCases.map { option in
-                    FolioChoice(title: option.label, icon: option.actionIcon, isSelected: sort == option) {
-                        sort = option
-                    }
-                })
-            } label: {
-                FolioIcon("arrow.up.arrow.down")
+                    shelfIcon("line.3.horizontal.decrease", size: 17)
+                }
             }
             .accessibilityLabel("书架排序")
             .accessibilityValue(sort.label)
+            Button {
+                withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) { layout = layout.alternate }
+            } label: {
+                shelfIcon(layout == .covers ? "list.bullet.rectangle" : "square.grid.2x2", size: 18)
+            }
+            .accessibilityLabel("切换到\(layout.alternate.title)模式")
         }
         .buttonStyle(.plain)
-        .padding(.leading, FolioDesign.inset)
-        .padding(.trailing, FolioDesign.inset - 8)
+        .padding(.top, 8)
+        .padding(.bottom, layout == .covers ? 11 : 4)
+    }
+
+    private func showSort() {
+        options(title: "书架排序", cancelTitle: "完成", choices: ShelfSort.allCases.map { option in
+            FolioChoice(title: option.label, icon: option.actionIcon, isSelected: sort == option) {
+                sort = option
+            }
+        })
+    }
+
+    private func beginSearch(_ term: String = "", focus: Bool = true) {
+        beforeShelfSearch = visibleShelfAnchor ?? shelfPosition
+        focusNewSearch = focus
+        query = term
+        showSearch = true
+    }
+
+    private func exitSearch() {
+        searchFocused = false
+        focusNewSearch = false
+        query = ""
+        showSearch = false
+        if let id = beforeShelfSearch {
+            pendingShelfRestore = ShelfReturnLocation(anchorID: id, openedBookID: id)
+        }
+        beforeShelfSearch = nil
+    }
+
+    private func searchPage(_ books: [Book]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ShelfPanelHeader(title: "搜索书架", leadingIcon: "chevron.backward", leadingTitle: "返回书架",
+                             back: exitSearch, actionTitle: "取消", action: exitSearch)
+            searchField
+            if books.isEmpty {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 29, weight: .light)).foregroundStyle(FolioColors.accent)
+                            .frame(width: 74, height: 74)
+                            .background(FolioColors.selection, in: Circle())
+                            .accessibilityHidden(true)
+                        Text("没有匹配的书籍").font(.folioSerif(22, .semibold))
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("review.K1")
+                            .padding(.top, 26)
+                        Text("试试更短的书名，或输入作者名。")
+                            .font(.folio(15)).foregroundStyle(FolioColors.secondaryInk)
+                            .multilineTextAlignment(.center).padding(.top, 16)
+                        ShelfActionButton(title: "清空搜索") { query = ""; searchFocused = false }
+                            .frame(maxWidth: 192)
+                            .padding(.top, 58)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, FolioDesign.inset)
+                    .padding(.top, 90)
+                    .padding(.bottom, 22)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                bookCollection(books, hero: nil)
+                    .id("shelf-search")
+            }
+        }
     }
 
     private var searchField: some View {
-        HStack(spacing: 9) {
-            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+        HStack(spacing: 11) {
+            Image(systemName: "magnifyingglass").foregroundStyle(FolioColors.secondaryInk)
+                .accessibilityHidden(true)
             TextField("搜索书名或作者", text: $query)
                 .focused($searchFocused)
                 .textInputAutocapitalization(.never)
                 .submitLabel(.search)
                 .onSubmit { searchFocused = false }
                 .accessibilityIdentifier("shelf.search")
+            if let lastReadBookID, let book = library.book(lastReadBookID),
+               sort.books([book], matching: query).isEmpty == false {
+                locateButton(book)
+            }
             if !query.isEmpty {
                 Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12))
+                        .foregroundStyle(FolioColors.secondaryInk)
                         .frame(width: FolioDesign.tapTarget, height: FolioDesign.tapTarget)
                         .contentShape(Rectangle())
                 }
@@ -344,12 +457,12 @@ struct Shelf: View {
                 .accessibilityLabel("清空搜索")
             }
         }
-        .font(.callout)
-        .padding(.leading, 12)
-        .frame(minHeight: FolioDesign.tapTarget)
-        .background(FolioColors.surface, in: RoundedRectangle(cornerRadius: FolioDesign.controlRadius))
+        .font(.folio(16))
+        .padding(.leading, 16)
+        .frame(minHeight: 48)
+        .background(FolioColors.surface, in: Capsule())
         .padding(.horizontal, FolioDesign.inset)
-        .padding(.bottom, 9)
+        .padding(.top, 26)
         .task {
             guard focusNewSearch else { return }
             focusNewSearch = false
@@ -357,28 +470,46 @@ struct Shelf: View {
         }
     }
 
-    private func bookCollection(_ books: [Book]) -> some View {
+    private func bookCollection(_ books: [Book], hero: Book?) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                if layout == .covers {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: coverWidth, maximum: max(165, coverWidth)), spacing: 12)], spacing: 18) {
-                        ForEach(books) { book in bookButton(book).id(book.id) }
-                    }
-                    .scrollTargetLayout()
-                    .padding(.top, 16)
-                    .transition(.opacity)
-                } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(books) { book in
-                            VStack(spacing: 0) {
-                                bookButton(book)
-                                FolioDivider()
-                            }
-                            .id(book.id)
+                LazyVStack(spacing: 0) {
+                    if showSearch {
+                        HStack {
+                            Text("找到 \(books.count) 本书")
+                                .font(.folio(14, .medium))
+                                .foregroundStyle(FolioColors.accent)
+                                .accessibilityIdentifier("review.B2")
+                            Spacer(minLength: 0)
                         }
+                        .padding(.top, 36)
+                        .padding(.bottom, 22)
+                    } else {
+                        if let hero {
+                            continueCard(hero)
+                                .padding(.bottom, 15)
+                        }
+                        shelfControls(count: books.count)
                     }
-                    .scrollTargetLayout()
-                    .transition(.opacity)
+
+                    if layout == .covers && !showSearch {
+                        let columns = [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 142 : 99), spacing: 20)]
+                        LazyVGrid(columns: columns, spacing: 17) {
+                            ForEach(books) { book in bookButton(book).id(book.id) }
+                        }
+                        .scrollTargetLayout()
+                    } else {
+                        LazyVStack(spacing: 0) {
+                            ForEach(books) { book in
+                                VStack(spacing: 0) {
+                                    bookButton(book)
+                                    if !showSearch { FolioDivider().padding(.leading, 66) }
+                                }
+                                .id(book.id)
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
                 }
             }
             .scrollPosition(id: $shelfPosition, anchor: .top)
@@ -415,10 +546,38 @@ struct Shelf: View {
     }
 
     private func bookButton(_ book: Book) -> some View {
-        let coverURL = layout == .covers && book.format == .epub ? library.coverURL(for: book.id) : nil
+        let coverURL = library.coverURL(for: book.id)
         let label = ShelfBookLabel(book: book, layout: layout, coverURL: coverURL)
-        // Separate tap and long press so releasing after a long press never opens the book.
-        return label
+        let isList = layout == .list || showSearch
+        return ZStack(alignment: isList ? .trailing : .bottomTrailing) {
+            bookTapTarget(book, label: label)
+            if !showSearch {
+                Button { showBookActions(book) } label: {
+                    shelfIcon("ellipsis", size: isList ? 19 : 14)
+                        .foregroundStyle(FolioColors.secondaryInk)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("《\(book.title)》的书籍操作")
+                .accessibilityIdentifier("shelf.bookActions.\(book.id)")
+                .padding(.trailing, isList ? 0 : -8)
+            }
+        }
+    }
+
+    private func bookTapTarget(_ book: Book, label: ShelfBookLabel) -> some View {
+        Group {
+            if showSearch {
+                ShelfBookSummary(title: book.title,
+                                 subtitle: [book.author, book.position > 0 ? "读至 " + book.folioShelfStatus : book.folioShelfStatus]
+                                    .filter { !$0.isEmpty }.joined(separator: "   ·   "),
+                                 author: book.author, key: book.id, coverURL: library.coverURL(for: book.id)) {
+                    ShelfBookChevron()
+                }
+                .padding(.bottom, 15)
+            } else {
+                label
+            }
+        }
             .contentShape(Rectangle())
             .gesture(
                 LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
@@ -461,29 +620,154 @@ struct Shelf: View {
         guard readingPath.isEmpty, let book = library.book(item.id) else { return }
         searchFocused = false
         if openingBook { cancelOpening() }
-        var choices = [
-            FolioChoice(title: book.pinned == true ? "取消置顶" : "置顶",
-                        icon: book.pinned == true ? "pin.slash" : "pin") {
+        actionBook = book
+    }
+
+    private func bookActions(_ book: Book) -> some View {
+        VStack(spacing: 0) {
+            Button {
+                actionBook = nil
+                openFromShelf(book)
+            } label: {
+                ShelfBookSummary(title: book.title,
+                                 subtitle: [book.author, book.format.name, book.folioShelfStatus]
+                                    .filter { !$0.isEmpty }.joined(separator: "   ·   "),
+                                 author: book.author, key: book.id, coverURL: library.coverURL(for: book.id)) {
+                    ShelfBookChevron()
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 12)
+            .padding(.bottom, 19)
+            .accessibilityIdentifier("review.B4")
+            shelfActionRow(book.pinned == true ? "取消置顶" : "置顶", icon: book.pinned == true ? "pin.slash" : "pin") {
+                actionBook = nil
                 library.change(book.id) { $0.pinned = $0.pinned == true ? nil : true }
-            },
-            FolioChoice(title: "编辑书籍", icon: "pencil") {
+            }
+            shelfActionRow("编辑书籍", icon: "pencil") {
+                actionBook = nil
                 editingBook = library.book(book.id)
             }
-        ]
-        if let original = library.originalURL(for: book) {
-            choices.append(FolioChoice(title: "导出原文件", icon: "square.and.arrow.up") {
-                exportFile = ShelfExport(url: original)
-            })
-        }
-        choices.append(FolioChoice(title: "删除书籍", icon: "trash", isDestructive: true) {
-            options(title: "删除书籍及其阅读记录？", detail: "《\(book.title)》的本机副本、导入原件、进度和批注会一并删除。「文件」中的源文件不受影响。", choices: [
-                FolioChoice(title: "删除书籍", icon: "trash", isDestructive: true) {
-                    guard let current = library.book(book.id) else { return }
-                    library.remove(current)
+            if let original = library.originalURL(for: book) {
+                shelfActionRow("导出原文件", icon: "square.and.arrow.up", disclosure: false) {
+                    actionBook = nil
+                    exportFile = ShelfExport(url: original)
                 }
-            ])
-        })
-        options(title: "书籍操作", detail: book.title, choices: choices)
+            }
+            shelfActionRow("删除书籍", icon: "trash", destructive: true) {
+                actionBook = nil
+                deletingBook = book
+            }
+        }
+        .padding(.horizontal, FolioDesign.inset)
+    }
+
+    private func shelfActionRow(_ title: String, icon: String, disclosure: Bool = true,
+                                destructive: Bool = false, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 0) {
+            Button(action: action) {
+                HStack(spacing: 15) {
+                    Image(systemName: icon).font(.system(size: 17, weight: .regular))
+                        .foregroundStyle(destructive ? FolioColors.destructive : FolioColors.secondaryInk)
+                        .frame(width: 20).accessibilityHidden(true)
+                    Text(title).font(.folio(16))
+                    Spacer(minLength: 0)
+                    if disclosure { ShelfBookChevron() }
+                }
+                .frame(minHeight: 58)
+                .contentShape(Rectangle())
+                .foregroundStyle(destructive ? FolioColors.destructive : FolioColors.ink)
+            }
+            .buttonStyle(.plain)
+            FolioDivider()
+        }
+    }
+
+    private func continueCard(_ book: Book) -> some View {
+        Button {
+            openFromShelf(book)
+        } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                Spacer(minLength: 16)
+                HStack(alignment: .bottom, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text(book.title).font(.folioSerif(26, .bold)).lineLimit(2)
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(heroChapter.isEmpty ? ShelfReadingState(book).label : heroChapter)
+                                .font(.folio(13, .medium)).lineLimit(1)
+                            Text(book.progress.formatted(.percent.precision(.fractionLength(0))))
+                                .font(.folioNumber(13, .medium))
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(ShelfCover.rgb(0x1B2928))
+                        .frame(width: 40, height: 40)
+                        .background(ShelfCover.rgb(0xFAF9F5), in: Circle())
+                        .accessibilityHidden(true)
+                }
+                GeometryReader { geometry in
+                    Capsule().fill(.white.opacity(0.36))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(.white).frame(width: geometry.size.width * book.progress)
+                        }
+                }
+                .frame(height: 2)
+                .accessibilityHidden(true)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 19)
+            .frame(minHeight: typeSize.isAccessibilitySize ? 237 : 202)
+            .background {
+                GeometryReader { geometry in
+                    Image("ShelfLandscape").resizable().scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                }
+                .overlay {
+                    LinearGradient(stops: [.init(color: .clear, location: 0.19),
+                                           .init(color: ShelfCover.rgb(0x101918).opacity(0.92), location: 1.0)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+            }
+            .clipShape(.rect(cornerRadius: 15))
+            .contentShape(.rect(cornerRadius: 15))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("继续阅读《\(book.title)》")
+        .accessibilityValue([heroChapter, book.folioShelfStatus].filter { !$0.isEmpty }.joined(separator: "，"))
+        .accessibilityIdentifier("shelf.continue")
+        .accessibilityAction(named: Text("定位刚才阅读的书")) {
+            pendingLocateBookID = book.id
+        }
+
+    }
+
+    private func runShelfReview() -> Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        guard !didOpenReview, let board = FolioQA.board else { return false }
+        didOpenReview = true
+        switch board {
+        case "A1", "B1", "B6": return true
+        case "H6": library.setInterfaceAppearance(.dark)
+        case "H1", "H3", "H4", "H5", "G5", "G6", "J4", "J5", "K5", "L2": showSettings = true
+        case "B2": beginSearch("海风", focus: false)
+        case "K1": beginSearch("潮汐", focus: false)
+        case "B3": showSort()
+        case "B4":
+            if let book = library.book(FolioReviewFixtures.primaryBookID) { showBookActions(book) }
+        case "B5": editingBook = library.book(FolioReviewFixtures.primaryBookID)
+        case "J1": deletingBook = library.book(FolioReviewFixtures.primaryBookID)
+        case "C1", "C2", "C3", "C4", "C5", "C6", "J2":
+            if let files = try? ReaderTestLibrary.reviewImportFiles(board: board) { enqueueImports(files) }
+        default: return false
+        }
+        return true
+        #else
+        return false
+        #endif
     }
 
     private func open(_ book: Book, preview: Bool = false, shelfAnchor: String? = nil) {
@@ -538,6 +822,8 @@ struct Shelf: View {
         guard !files.isEmpty else { return }
         pendingImportFiles += files
         options.dismiss()
+        actionBook = nil
+        deletingBook = nil
         cancelOpening()
         if !readingPath.isEmpty { return }
         if showSettings { showSettings = false }
@@ -555,6 +841,8 @@ struct Shelf: View {
     private func finishImport() {
         if !pendingImportFiles.isEmpty { presentPendingImports() }
         else if let book = importedBookToOpen { open(book) }
+        else if reopenImporter { showImporter = true }
+        reopenImporter = false
         importedBookToOpen = nil
     }
 

@@ -12,8 +12,8 @@ final class ReadingPaperPaletteTests: XCTestCase {
             XCTAssertEqual(setting.paper(for: .light), paper)
             XCTAssertEqual(setting.paper(for: .dark), paper)
         }
-        XCTAssertEqual(AppearanceSettings.Reading.appearance.paper(for: .light), .white)
-        XCTAssertEqual(AppearanceSettings.Reading.appearance.paper(for: .dark), .dark)
+        XCTAssertEqual(AppearanceSettings.Reading.appearance.paper(for: .light), .folioDay)
+        XCTAssertEqual(AppearanceSettings.Reading.appearance.paper(for: .dark), .folioNight)
         XCTAssertEqual(ReadingSettings.Paper.dark.background, .black)
         XCTAssertEqual(Set(presets.map { $0.1.background }).count, presets.count)
     }
