@@ -1240,11 +1240,11 @@ struct Reader: View {
     private func panelContent(_ panel: Panel) -> some View {
         switch panel {
         case .directory:
-            DirectoryPanel(chapters: document.chapters, current: chapterIndex, revision: documentRevision,
+            DirectoryPanel(book: book, chapters: document.chapters, current: chapterIndex, revision: documentRevision,
                            coverage: library.book(book.id)?.chapterReadCoverage, sourceLength: source.length,
                            editable: book.format != .epub,
                            rescanText: book.format == .txt ? document.text : nil,
-                           go: goToChapter, book: book,
+                           go: goToChapter,
                            update: { chapters in
                                var edited = document
                                edited.chapters = chapters

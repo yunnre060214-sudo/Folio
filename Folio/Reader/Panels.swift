@@ -174,9 +174,8 @@ struct DirectoryPanel: View {
         }
         .folioConfirmation(isPresented: Binding(
             get: { mergeIndex != nil }, set: { if !$0 { mergeIndex = nil } }
-        ), title: "并入上一章？", detail: mergeMessage, confirm: "合并章节") { [mergeIndex] in
+        ), title: "并入上一章？", detail: mergeMessage, confirm: "合并章节") {
             guard let index = mergeIndex, index > 0, chapters.indices.contains(index) else { return }
-            mergeIndex = nil
             var updated = chapters
             updated.remove(at: index)
             persist(updated)

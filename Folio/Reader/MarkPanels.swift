@@ -16,6 +16,28 @@ struct MarksPanel: View {
     private let bookmarkDetent = PresentationDetent.height(387)
 
     var body: some View {
+        recordsNavigation
+        .foregroundStyle(FolioColors.ink)
+        .presentationDetents(focusedBookmarks == nil ? [.large] : [bookmarkDetent, .large], selection: $detent)
+        .presentationBackground(FolioColors.panel)
+        .presentationCornerRadius(24)
+        .presentationDragIndicator(focusedBookmarks == nil ? .hidden : .visible)
+        .onChange(of: detail) { _, selected in
+            if selected != nil { detent = .large }
+            else if focusedBookmarks != nil { detent = bookmarkDetent }
+        }
+        .folioConfirmation(isPresented: Binding(
+            get: { deletion != nil }, set: { if !$0 { deletion = nil } }
+        ), title: deletion.map { "删除这条" + $0.mark.kind.title + "？" } ?? "删除记录？",
+            detail: deletionMessage, confirm: "删除") {
+            guard let row = deletion else { return }
+            if detail == row.id { detail = nil }
+            remove(row.mark)
+        }
+        .task { await enterRecords() }
+    }
+
+    private var recordsNavigation: some View {
         NavigationStack {
             Group {
                 if focusedBookmarks != nil {
@@ -33,32 +55,19 @@ struct MarksPanel: View {
                 }
             }
         }
-        .foregroundStyle(FolioColors.ink)
-        .presentationDetents(focusedBookmarks == nil ? [.large] : [bookmarkDetent, .large], selection: $detent)
-        .presentationBackground(FolioColors.panel)
-        .presentationCornerRadius(24)
-        .presentationDragIndicator(focusedBookmarks == nil ? .hidden : .visible)
-        .onChange(of: detail) { _, selected in
-            if selected != nil { detent = .large }
-            else if focusedBookmarks != nil { detent = bookmarkDetent }
-        }
-        .folioConfirmation(isPresented: Binding(
-            get: { deletion != nil }, set: { if !$0 { deletion = nil } }
-        ), title: deletion.map { "删除这条" + $0.mark.kind.title + "？" } ?? "删除记录？",
-            detail: deletionMessage, confirm: "删除") { [deletion] in
-            guard let row = deletion else { return }
-            deletion = nil
-            if detail == row.id { detail = nil }
-            remove(row.mark)
-        }
-        .task {
-            if focusedBookmarks != nil { detent = bookmarkDetent }
-            await Task.yield()
-            guard let note = index.rows.last(where: { $0.mark.kind == .note }) else { return }
-            if FolioQA.isBoard("F5") { detail = note.id }
-            else if FolioQA.isBoard("M5") { recordOptions(note) }
-            else if FolioQA.isBoard("L4") { deletion = note }
-        }
+    }
+
+    @MainActor
+    private func enterRecords() async {
+        if focusedBookmarks != nil { detent = bookmarkDetent }
+        #if DEBUG && targetEnvironment(simulator)
+        guard FolioQA.board != nil else { return }
+        await Task.yield()
+        guard let note = index.rows.last(where: { $0.mark.kind == .note }) else { return }
+        if FolioQA.isBoard("F5") { detail = note.id }
+        else if FolioQA.isBoard("M5") { recordOptions(note) }
+        else if FolioQA.isBoard("L4") { deletion = note }
+        #endif
     }
 
     private var items: [MarkIndex.Row] {

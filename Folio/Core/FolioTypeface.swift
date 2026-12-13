@@ -1,13 +1,13 @@
 import CoreText
 import UIKit
 
-/// PostScript names of the four original variable fonts in UIAppFonts.
+/// PostScript names of the four namespaced variable fonts in UIAppFonts.
 /// Their OFL notices travel in the app. No user-imported file is embedded.
 enum FolioTypeface {
-    static let sans = "NotoSansSC-Thin"
-    static let serif = "NotoSerifSC-ExtraLight"
-    static let numbers = "DMSans-9ptRegular"
-    static let brand = "Newsreader16pt-Regular"
+    static let sans = "FolioUINotoSansSC-Thin"
+    static let serif = "FolioUINotoSerifSC-ExtraLight"
+    static let numbers = "FolioUIDMSans-9ptRegular"
+    static let brand = "FolioUINewsreader16pt-Regular"
 
     /// Use a named face when Core Text exposes it, or explicitly set the OpenType
     /// weight axis on the variable face. The same UIFont feeds layout and drawing.
@@ -20,7 +20,7 @@ enum FolioTypeface {
         case 500...: name = "Medium"
         default: name = "Regular"
         }
-        if let face = UIFont(name: "NotoSerifSC-" + name, size: size) { return face }
+        if let face = UIFont(name: "FolioUINotoSerifSC-" + name, size: size) { return face }
         if let face = UIFont(name: serif, size: size) {
             let variation = UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String)
             let wght = NSNumber(value: 0x77676874)

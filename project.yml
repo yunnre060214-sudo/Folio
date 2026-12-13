@@ -36,10 +36,10 @@ targets:
               - net.daringfireball.markdown
               - public.zip-archive
         UIAppFonts:
-          - NotoSansSC.ttf
-          - NotoSerifSC.ttf
-          - Newsreader.ttf
-          - DMSans.ttf
+          - FolioUINotoSansSC.ttf
+          - FolioUINotoSerifSC.ttf
+          - FolioUINewsreader.ttf
+          - FolioUIDMSans.ttf
         UILaunchScreen: {}
         CADisableMinimumFrameDurationOnPhone: true
         UIDesignRequiresCompatibility: true

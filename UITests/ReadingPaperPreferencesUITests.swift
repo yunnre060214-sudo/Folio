@@ -23,14 +23,12 @@ final class ReadingPaperPreferencesUITests: XCTestCase {
         cream.tap()
         XCTAssertTrue(cream.isSelected)
 
-        let appearance = app.buttons["界面外观"]
-        for _ in 0..<3 where !appearance.isHittable { preferences.swipeUp() }
-        XCTAssertTrue(appearance.isHittable)
-        appearance.tap()
-        let dark = app.buttons["深色"]
+        let dark = app.buttons["settings.appearance.dark"]
         XCTAssertTrue(dark.waitForExistence(timeout: 5))
+        for _ in 0..<3 where !dark.isHittable { preferences.swipeUp() }
+        XCTAssertTrue(dark.isHittable)
         dark.tap()
-        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "深色"), object: appearance)
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: dark)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
         XCTAssertTrue(cream.isSelected, "Changing app chrome must not overwrite the explicit paper selection")
         #else
