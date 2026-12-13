@@ -1,5 +1,7 @@
 import XCTest
 import WebKit
+import SwiftUI
+import UIKit
 @testable import Folio
 
 final class FormattedReadingTests: XCTestCase {
@@ -114,7 +116,10 @@ final class FormattedReadingTests: XCTestCase {
         let delegate = Loaded(wait)
         view.navigationDelegate = delegate
         view.loadHTMLString(html, baseURL: nil)
-        await fulfillment(of: [wait], timeout: 20)
+        // The first WKWebView on a fresh simulator also starts WebKit's
+        // processes. Give only this cold navigation extra time; the font
+        // and security probes below are unchanged and still mandatory.
+        await fulfillment(of: [wait], timeout: 45)
         let flags = try await view.callAsyncJavaScript("""
         const loaded = await document.fonts.load('500 19px "Folio Reading Serif"', '阅读');
         async function probe(url) {
@@ -199,6 +204,90 @@ final class FormattedReadingTests: XCTestCase {
         let after = try await view.callAsyncJavaScript("return getComputedStyle(document.querySelector('#article')).fontSize;",
                                                       arguments: [:], in: nil, contentWorld: .page)
         XCTAssertEqual(after as? String, "28px")
+    }
+
+    func testExcursionAndSourceReserveOnlyTheTallerVisibleAction() {
+        for format: BookFormat in [.txt, .epub, .md] {
+            let ordinary: CGFloat = format == .md ? 116 : 55
+            XCTAssertEqual(ReaderActionFooter.reserve(format: format, buttonHeight: 52), ordinary)
+            for height: CGFloat in [46, 78, 152] {
+                let reserved = ReaderActionFooter.reserve(format: format, buttonHeight: 52, returnHeight: height)
+                XCTAssertEqual(reserved, max(ordinary, 48 + height + 8))
+            }
+        }
+        let measurement = ReaderActionFooter.Measurement(width: 375, scale: 1, height: 52)
+        XCTAssertEqual(measurement.height(for: 375, scale: 1), 52)
+        XCTAssertNil(measurement.height(for: 402, scale: 1))
+        XCTAssertNil(measurement.height(for: 375, scale: 2))
+    }
+
+    @MainActor
+    func testRawMarkdownPagesReserveMeasuredSwitchAndKeepCompleteUTF16TextAcrossSizes() throws {
+        let cases: [(CGFloat, CGFloat, CGFloat, CGFloat, DynamicTypeSize, Double)] = [
+            (375, 667, 20, 0, .large, 17),
+            (402, 874, 62, 34, .large, 19),
+            (375, 667, 20, 0, .accessibility3, 27),
+            (440, 956, 62, 34, .accessibility5, 30),
+        ]
+        let raw = "# 第一章 读表\n\n" + String(repeating:
+            "| 项数 | 四 |\n| --- | --- |\n| 和 | $10$ |\n\n" +
+            "可定位的原文字素 📚👩🏽‍🚀 与 cafe\u{301}。\n\n", count: 13) +
+            "# 第二章 回读\n\n" + String(repeating: "不重新编码原文，翻页后仍保留本段。\n\n", count: 13) +
+            "最后一行原文结束。"
+        let document = try TextImport.read(raw, markdown: true)
+        let source = document.text as NSString
+        XCTAssertEqual(document.chapters.count, 2)
+        XCTAssertEqual(source as String, raw)
+
+        for (width, fullHeight, top, bottom, type, bodySize) in cases {
+            // Measure the production SwiftUI button, including its Dynamic Type wrapping,
+            // using the same constrained width and no height clipping.
+            let button = UIHostingController(rootView: MarkdownSourceSwitchControl(action: {})
+                .environment(\.dynamicTypeSize, type))
+            let measured = ceil(button.sizeThatFits(in: CGSize(width: width, height: fullHeight)).height)
+            XCTAssertGreaterThanOrEqual(measured, 52, "\(width), \(type)")
+            let height = fullHeight - top - bottom
+            let switchTop = height - ReaderActionFooter.bottomOffset - measured
+            let footer = ReaderActionFooter.reserve(format: .md, buttonHeight: measured)
+            XCTAssertEqual(ReaderActionFooter.reserve(format: .txt, buttonHeight: measured), 55)
+            XCTAssertEqual(ReaderActionFooter.reserve(format: .epub, buttonHeight: measured), 55)
+
+            var settings = ReadingSettings.factory
+            settings.size = bodySize
+            settings.fontName = ReadingSettings.systemFontName
+            settings.indent = .none
+            settings.compactBlankLines = false
+            let geometry = PageGeometry(width: width, height: height, topInset: top, bottomInset: bottom,
+                                        settings: settings, footerSpace: footer, folioChrome: true)
+            XCTAssertLessThanOrEqual(geometry.bodyBottom, switchTop - ReaderActionFooter.textGap)
+            for chapterIndex in document.chapters.indices {
+                let chapter = document.chapters[chapterIndex]
+                let rawBody = document.bodyRange(at: chapterIndex, in: source)
+                let layout = try Pagination(chapter: chapter, bodyRange: rawBody, source: source, geometry: geometry)
+                XCTAssertEqual(layout.absoluteStart(of: 0), chapter.start)
+                XCTAssertGreaterThan(layout.pages.count, 1)
+                var previousEnd = rawBody.location
+                var recovered = ""
+                for index in layout.pages.indices {
+                    let range = layout.sourceRange(of: index)
+                    XCTAssertEqual(range.location, previousEnd, "Source offsets must join exactly across page turns.")
+                    XCTAssertGreaterThan(range.length, 0)
+                    XCTAssertEqual(source.rangeOfComposedCharacterSequence(at: range.location).location, range.location)
+                    recovered += source.substring(with: range)
+                    previousEnd = NSMaxRange(range)
+                    let top = index == 0 ? layout.openingTop : layout.normalTop
+                    let viewport = CGSize(width: geometry.bodyWidth, height: layout.bottom - top)
+                    let text = layout.attributedPage(index, marks: [])
+                    let host = ReadingPageView()
+                    host.setPageSize(viewport)
+                    XCTAssertEqual(host.visibleLength(of: text, height: viewport.height), text.length,
+                                   "A page accepted by TextKit must be fully visible above the action.")
+                    XCTAssertLessThanOrEqual(top + viewport.height, switchTop - ReaderActionFooter.textGap)
+                }
+                XCTAssertEqual(previousEnd, NSMaxRange(rawBody))
+                XCTAssertEqual(recovered, source.substring(with: rawBody))
+            }
+        }
     }
 
     #if DEBUG && targetEnvironment(simulator)

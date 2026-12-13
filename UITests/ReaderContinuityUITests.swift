@@ -25,6 +25,7 @@ final class ReaderContinuityUITests: XCTestCase {
         let hit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "search.hit.")).firstMatch
         XCTAssertTrue(hit.waitForExistence(timeout: 8)); hit.tap()
         XCTAssertTrue(undo.waitForExistence(timeout: 10), app.debugDescription)
+        requireUnobscuredNativePage(in: app, buttonID: "返回正在读")
         XCTAssertFalse(field.exists, "The search sheet must have closed after tapping the full width of the hit.")
         XCTAssertTrue(app.staticTexts["目录章节 79"].exists)
         undo.tap()

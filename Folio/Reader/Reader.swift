@@ -101,6 +101,10 @@ struct Reader: View {
     @AppStorage("folio.pageTurnStyle") private var turnStyle = PageTurnStyle.defaultStyle
     @AppStorage("folio.pageTapZone") private var tapZone = PageTapZone.edges
     @AppStorage("folio.pageTurnHaptics") private var turnHaptics = false
+    @State private var markdownSourceButtonMeasurement: ReaderActionFooter.Measurement?
+    @State private var returnButtonMeasurement: ReaderActionFooter.Measurement?
+    @ScaledMetric(relativeTo: .body) private var footerActionScale: CGFloat = 1
+
     @State private var document: BookDocument
     @State private var markIndex = MarkIndex.empty
     @State private var didIndexMarks = false
@@ -349,6 +353,18 @@ struct Reader: View {
         }
     }
 
+    /// Predict the excursion state that updateLayout will commit, so a jump
+    /// lands on the right page in a single pass. Retry targets retain the
+    /// very same geometry; showing a toolbar does not affect this decision.
+    private var reservesReturnAction: Bool {
+        let jump = navigation ?? failedLayout?.navigation
+        if jump?.history == .clear { return false }
+        if jump?.history == .remember, case let .position(target) = jump?.target {
+            return positionBeforeJump != nil || target != position
+        }
+        return positionBeforeJump != nil
+    }
+
     private var nativeViewport: some View {
         GeometryReader { proxy in
             let settings = activeSettings
@@ -358,16 +374,40 @@ struct Reader: View {
                 availableHeight: proxy.size.height, topInset: proxy.safeAreaInsets.top,
                 bottomInset: proxy.safeAreaInsets.bottom, accessibility: typeSize.isAccessibilitySize
             )
-            let geometry = PageGeometry(width: proxy.size.width, height: proxy.size.height,
+            let sourceMode = book.format == .md
+            let width = proxy.size.width
+            let scale = footerActionScale
+            let hasReturn = reservesReturnAction
+            let sourceHeight = markdownSourceButtonMeasurement?.height(for: width, scale: scale)
+            let returnHeight = hasReturn ? returnButtonMeasurement?.height(for: width, scale: scale) : nil
+            let footerReady = (!sourceMode || sourceHeight != nil) && (!hasReturn || returnHeight != nil)
+            let reserve = ReaderActionFooter.reserve(format: book.format, buttonHeight: sourceHeight,
+                                                     returnHeight: returnHeight)
+            let geometry = PageGeometry(width: width, height: proxy.size.height,
                                         topInset: proxy.safeAreaInsets.top, bottomInset: proxy.safeAreaInsets.bottom,
-                                        settings: settings, footerSpace: 55, editorialFaces: library.editorialFaces, folioChrome: true)
+                                        settings: settings,
+                                        footerSpace: reserve,
+                                        editorialFaces: library.editorialFaces, folioChrome: true)
             let layout = LayoutRequest(geometry: geometry, editing: editingTypography, navigation: navigation,
-                                       attempt: layoutAttempt, documentRevision: documentRevision, active: scenePhase == .active)
+                                       attempt: layoutAttempt, documentRevision: documentRevision,
+                                       active: scenePhase == .active && footerReady)
             let preload = preloadRequest(geometry: geometry, editing: editingTypography)
             let chapterExposure = settledChapterExposure(geometry: geometry)
 
             readingViewport(geometry: geometry, paper: paper, editing: editingTypography)
                 .frame(height: geometry.height)
+                .background(alignment: .bottom) {
+                    // Measure the actual controls at the same width, even behind
+                    // a transient panel. Neither hidden probe participates in AX.
+                    if sourceMode {
+                        MarkdownSourceSwitchControl(action: {})
+                            .measureFooter(height: $markdownSourceButtonMeasurement, width: width, scale: scale)
+                    }
+                    if hasReturn {
+                        returnBar(paper: paper)
+                            .measureFooter(height: $returnButtonMeasurement, width: width, scale: scale)
+                    }
+                }
                 .background(Color(uiColor: paper.background))
                 .clipped()
                 .overlay(alignment: .top) {
@@ -426,14 +466,11 @@ struct Reader: View {
                         bookmarkFeedback(notice).padding(.bottom, 58)
                     } else if waitingForReaderLayout(geometry) {
                         ReaderTransientLayoutPill().padding(.bottom, 55)
-                    } else if positionBeforeJump != nil {
-                        returnBar(paper: paper).padding(.bottom, 48)
-                    } else if book.format == .md && pagination != nil && selectionSnapshot == nil {
-                        Button("显示 Markdown 排版") { setFormatted(true) }
-                            .buttonStyle(FolioPrimaryButtonStyle())
-                            .frame(maxWidth: 248)
-                            .padding(.horizontal, FolioDesign.inset)
-                            .padding(.bottom, 56)
+                    } else if positionBeforeJump != nil && footerReady && pagination?.geometry == geometry {
+                        returnBar(paper: paper).padding(.bottom, ReaderActionFooter.returnOffset)
+                    } else if sourceMode && footerReady && pagination?.geometry == geometry && selectionSnapshot == nil {
+                        MarkdownSourceSwitchControl { setFormatted(true) }
+                            .padding(.bottom, ReaderActionFooter.bottomOffset)
                             .accessibilityIdentifier(FolioQA.isBoard("I3") ? "review.I3" : "rich.enable")
                     }
                 }
@@ -1173,6 +1210,7 @@ struct Reader: View {
         }
         .accessibilityElement(children: .contain)
         .offset(x: 9)
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityIdentifier(FolioQA.isBoard("D3") ? "review.D3" : "reader.return")
     }
 
@@ -2052,6 +2090,16 @@ struct Reader: View {
                     RichMarkupView(key: key, source: source, offset: pendingRichAnchor ?? position,
                                    style: style, marks: projected, search: hit, command: richCommand, onEvent: handleRichEvent)
                         .id(richGeneration)
+                    if positionBeforeJump != nil {
+                        // Reserve real layout space here as well, so an excursion
+                        // cannot obscure a search hit in the WebKit viewport.
+                        let visible = !richType && !richMenu && richLink == nil && bookmarkNotice == nil
+                        returnBar(paper: paper)
+                            .padding(.vertical, ReaderActionFooter.textGap)
+                            .opacity(visible ? 1 : 0)
+                            .accessibilityHidden(!visible)
+                            .allowsHitTesting(visible)
+                    }
                     richFooter(mutedInk: mutedInk)
                 }
             }
@@ -2063,12 +2111,8 @@ struct Reader: View {
                             availableHeight: proxy.size.height, topInset: proxy.safeAreaInsets.top,
                             bottomInset: proxy.safeAreaInsets.bottom, accessibility: typeSize.isAccessibilitySize))
                         .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
-                } else if !richMenu && richLink == nil && !richFailed {
-                    if let notice = bookmarkNotice {
-                        bookmarkFeedback(notice).padding(.bottom, 58)
-                    } else if positionBeforeJump != nil {
-                        returnBar(paper: paper).padding(.bottom, 52)
-                    }
+                } else if !richMenu && richLink == nil && !richFailed, let notice = bookmarkNotice {
+                    bookmarkFeedback(notice).padding(.bottom, 58)
                 }
             }
         }
@@ -2411,6 +2455,56 @@ struct Reader: View {
         return source.rangeOfComposedCharacterSequences(for: NSRange(location: range.location + range.length / 3, length: 10))
     }
     #endif
+}
+
+/// Pinned actions live above progress and the chapter page number. When a
+/// book has neither source mode nor an excursion, pagination stays unchanged.
+enum ReaderActionFooter {
+    struct Measurement: Equatable, Sendable {
+        let width: CGFloat
+        let scale: CGFloat
+        let height: CGFloat
+
+        func height(for width: CGFloat, scale: CGFloat) -> CGFloat? {
+            self.width == width && self.scale == scale && height > 0 ? height : nil
+        }
+    }
+
+    static let returnOffset: CGFloat = 48
+    static let bottomOffset: CGFloat = 56
+    static let textGap: CGFloat = 8
+    private static let ordinaryFooter: CGFloat = 55
+
+    static func reserve(format: BookFormat, buttonHeight: CGFloat?, returnHeight: CGFloat? = nil) -> CGFloat {
+        let source = format == .md ? bottomOffset + (buttonHeight ?? 52) + textGap : ordinaryFooter
+        let excursion = returnHeight.map { returnOffset + $0 + textGap } ?? ordinaryFooter
+        return max(source, excursion)
+    }
+}
+
+private extension View {
+    func measureFooter(height: Binding<ReaderActionFooter.Measurement?>, width: CGFloat, scale: CGFloat) -> some View {
+        hidden()
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+            .onGeometryChange(for: ReaderActionFooter.Measurement.self) { proxy in
+                ReaderActionFooter.Measurement(width: width, scale: scale, height: ceil(proxy.size.height))
+            } action: { measurement in
+                if measurement.height > 0 { height.wrappedValue = measurement }
+            }
+    }
+}
+
+struct MarkdownSourceSwitchControl: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button("显示 Markdown 排版", action: action)
+            .buttonStyle(FolioPrimaryButtonStyle())
+            .frame(maxWidth: 248)
+            .padding(.horizontal, FolioDesign.inset)
+            .fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 enum ReaderTypographySheetSizing {

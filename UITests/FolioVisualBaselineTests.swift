@@ -504,7 +504,10 @@ final class FolioVisualReviewTests: XCTestCase {
         case "C6": requireLabel("重试", in: app); requireLabel("无法打开压缩包", in: app)
         case "D1": requireLabel("找到 3 章", in: app); requireID("directory.chapter.11", in: app)
         case "D2": requireLabel("3 章中有", in: app)
-        case "D3": requireLabel("返回正在读", in: app)
+        case "D3":
+            requireLabel("返回正在读", in: app)
+            requireUnobscuredNativePage(in: app, buttonID: "返回正在读")
+            XCTAssertTrue(app.buttons["关闭返回按钮"].isHittable)
         case "D4": XCTAssertTrue(app.sliders["全书进度"].waitForExistence(timeout: 6))
         case "D5": requireLabel("本页书签", in: app)
         case "D6": requireID("reader.chapterPage", in: app)
@@ -545,7 +548,10 @@ final class FolioVisualReviewTests: XCTestCase {
                               "The complete Markdown article must include its last link.")
             }
         case "I2": requireLabel("显示原文", in: app); requireLabel("阅读进度", in: app)
-        case "I3": requireID("reader.chapterPage", in: app); XCTAssertFalse(app.webViews.firstMatch.exists)
+        case "I3":
+            requireID("reader.chapterPage", in: app)
+            XCTAssertFalse(app.webViews.firstMatch.exists)
+            requireUnobscuredNativePage(in: app, buttonID: "review.I3")
         case "I4": requireLabel("在浏览器中打开", in: app)
         case "I5": requireLabel("排版视图未能打开", in: app); requireLabel("重试排版", in: app)
         case "I6": requireLabel("雾中的渡口", in: app); requireID("reader.chapterPage", in: app)
