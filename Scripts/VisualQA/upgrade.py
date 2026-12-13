@@ -35,6 +35,7 @@ PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
 IEND = b"\x00\x00\x00\x00IEND\xaeB\x60\x82"
 OCR_ATTEMPTS = (("shelf-region", 55), ("full-frame", 65), ("shelf-region", 55), ("full-frame", 65))
 OCR_BUDGET = 160
+PID_LIST_TIMEOUTS = (30, 60, 90)
 
 # Offline host-side Vision checks only if the expected synthetic title is on screen.
 # It does not save, print, or upload recognized text.
@@ -276,11 +277,29 @@ def launch(devices, udid, args=(), font_bytes=None):
     return int(match[1])
 
 
-def assert_running(devices, udid, pid):
-    listing = simctl(devices, "spawn", udid, "launchctl", "list", capture=True)
-    label = re.compile(r"UIKitApplication:" + re.escape(BUNDLE) + r"(?:\[[^]]+\])*$")
-    require(any(len(cols := line.split()) == 3 and cols[0] == str(pid) and label.fullmatch(cols[-1])
-                for line in listing.splitlines()), "The expected Folio application process is not running")
+def assert_running(devices, udid, pid, *, deadline=None):
+    # Recover only a transport timeout on this read-only process listing. A successful
+    # listing that disproves the PID/bundle match is conclusive, not a retry candidate.
+    last_timeout = None
+    for attempt, timeout in enumerate(PID_LIST_TIMEOUTS, 1):
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if last_timeout is not None:
+                    raise last_timeout
+                raise TimeoutError("No time remains to verify the Folio process")
+            timeout = min(timeout, remaining)
+        try:
+            listing = simctl(devices, "spawn", udid, "launchctl", "list", capture=True, timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            if attempt == len(PID_LIST_TIMEOUTS):
+                raise
+            last_timeout = error
+            continue
+        label = re.compile(r"UIKitApplication:" + re.escape(BUNDLE) + r"(?:\[[^]]+\])*$")
+        require(any(len(cols := line.split()) == 3 and cols[0] == str(pid) and label.fullmatch(cols[-1])
+                    for line in listing.splitlines()), "The expected Folio application process is not running")
+        return
 
 
 def wait_for_seed(root, font, devices, udid, pid):
@@ -306,10 +325,13 @@ def screenshot(devices, udid, pid, destination, vision, log=print):
         for attempt, (mode, per_attempt_timeout) in enumerate(OCR_ATTEMPTS, 1):
             if deadline - time.monotonic() < 1:
                 break
-            assert_running(devices, udid, pid)
+            assert_running(devices, udid, pid, deadline=deadline)
+            remaining = deadline - time.monotonic()
+            if remaining < 1:
+                break
             if pending.exists():
                 pending.unlink()
-            simctl(devices, "io", udid, "screenshot", "--type=png", str(pending), timeout=20)
+            simctl(devices, "io", udid, "screenshot", "--type=png", str(pending), timeout=min(20, remaining))
             data = pending.read_bytes()
             width, height = png_size(data)
             remaining = deadline - time.monotonic()

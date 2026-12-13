@@ -221,6 +221,57 @@ class ContractTests(unittest.TestCase):
                 self.assertEqual(sim.call_args.args[-1], "-debug-test")
                 self.assertEqual(sim.call_args.kwargs["env"]["SIMCTL_CHILD_FOLIO_QA_FACE"], "cWE=")
 
+    def test_process_verification_retries_timeouts_and_requires_a_fresh_pid_match(self):
+        command = ["simctl", "spawn", "device", "launchctl", "list"]
+        listing = f"PID Status Label\n123 0 UIKitApplication:{upgrade.BUNDLE}[0x9e8d][rb-legacy]\n"
+        trail = [subprocess.TimeoutExpired(command, attempt) for attempt in (30, 60)] + [listing]
+        with patch.object(upgrade, "simctl", side_effect=trail) as sim:
+            upgrade.assert_running(self.root, "device", 123)
+        self.assertEqual([call.kwargs["timeout"] for call in sim.call_args_list], [30, 60, 90])
+        self.assertTrue(all(call.args == (self.root, "spawn", "device", "launchctl", "list") and
+                            call.kwargs["capture"] for call in sim.call_args_list))
+
+    def test_process_verification_never_retries_a_wrong_live_pid_or_bundle(self):
+        # The expected app runs under a different PID: the asked-about PID belongs to
+        # an unrelated prefix look-alike, and another listing entry is not running.
+        listing = (f"PID Status Label\n123 0 UIKitApplication:{upgrade.BUNDLE}.other[0x4]\n"
+                   f"456 0 UIKitApplication:{upgrade.BUNDLE}[0x5]\n"
+                   f"- 0 UIKitApplication:{upgrade.BUNDLE}[0x6]\n")
+        for lead in ([], [subprocess.TimeoutExpired(["simctl"], 30)]):
+            with self.subTest(prior_timeouts=len(lead)):
+                with patch.object(upgrade, "simctl", side_effect=lead + [listing]) as sim:
+                    with self.assertRaisesRegex(ValueError, "expected Folio application process is not running"):
+                        upgrade.assert_running(self.root, "device", 123)
+                self.assertEqual(sim.call_count, len(lead) + 1)
+
+    def test_process_verification_fails_after_at_most_three_timeouts(self):
+        command = ["simctl", "spawn", "device", "launchctl", "list"]
+        errors = [subprocess.TimeoutExpired(command, timeout) for timeout in (30, 60, 90)]
+        with patch.object(upgrade, "simctl", side_effect=errors) as sim:
+            with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                upgrade.assert_running(self.root, "device", 123)
+        self.assertIs(caught.exception, errors[-1])
+        bounds = [call.kwargs["timeout"] for call in sim.call_args_list]
+        self.assertEqual(bounds, [30, 60, 90])
+        self.assertLessEqual(sum(bounds), 180)
+
+    def test_process_verification_does_not_retry_other_simctl_failures(self):
+        failure = subprocess.CalledProcessError(1, ["simctl", "spawn"])
+        with patch.object(upgrade, "simctl", side_effect=failure) as sim:
+            with self.assertRaises(subprocess.CalledProcessError) as caught:
+                upgrade.assert_running(self.root, "device", 123)
+        self.assertIs(caught.exception, failure)
+        sim.assert_called_once()
+
+    def test_process_verification_respects_the_existing_screenshot_deadline(self):
+        timeout = subprocess.TimeoutExpired(["simctl"], 10)
+        with patch.object(upgrade.time, "monotonic", side_effect=[100, 110]), \
+             patch.object(upgrade, "simctl", side_effect=timeout) as sim:
+            with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                upgrade.assert_running(self.root, "device", 123, deadline=110)
+        self.assertIs(caught.exception, timeout)
+        sim.assert_called_once_with(self.root, "spawn", "device", "launchctl", "list", capture=True, timeout=10)
+
     def test_capture_rejects_truncated_or_landscape_png(self):
         def signature(width, height):
             # The contract helper checks the real simctl PNG envelope only.
@@ -307,7 +358,7 @@ class ContractTests(unittest.TestCase):
         with patch.object(upgrade, "OCR_BUDGET", 20), \
              patch.object(upgrade, "simctl", side_effect=self.fake_capture([self.png_envelope(b"E")])), \
              patch.object(upgrade, "assert_running"), \
-             patch.object(upgrade.time, "monotonic", side_effect=[0, 0, 5, 20, 20]), \
+             patch.object(upgrade.time, "monotonic", side_effect=[0, 0, 0, 5, 20, 20]), \
              patch.object(upgrade.subprocess, "run", side_effect=subprocess.TimeoutExpired(["VerifyShelf"], 15)) as ocr:
             with self.assertRaisesRegex(ValueError, "1 Vision attempts, 1 timeouts"):
                 upgrade.screenshot(self.root, "device", 123, destination, self.root / "VerifyShelf", log=Mock())

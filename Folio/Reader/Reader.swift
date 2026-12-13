@@ -483,7 +483,12 @@ struct Reader: View {
                     }
                 }
                 .background(Color(uiColor: paper.background).ignoresSafeArea())
-                .task(id: layout) { await updateLayout(layout) }
+                .task(id: layout) {
+                    await updateLayout(layout)
+                    #if DEBUG && targetEnvironment(simulator)
+                    if FolioQA.isBoard("D6") { await holdReviewBookmarkPull(after: layout) }
+                    #endif
+                }
                 .task(id: chapterExposure) {
                     guard let chapterExposure else { return }
                     do { try await Task.sleep(for: .milliseconds(1_200)) }
@@ -2401,6 +2406,26 @@ struct Reader: View {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    /// Page IDs survive safe-area changes, but an in-flight pull must not.
+    /// Drive the reader's real touch state machine after the active layout
+    /// settles, and let a changed layout cancel and restart this test input.
+    /// The separate gesture UI test drives and releases a physical XCUITest drag.
+    private func holdReviewBookmarkPull(after layout: LayoutRequest) async {
+        guard layout.active, !layout.editing, layout.navigation == nil else { return }
+        do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+        let geometry = layout.geometry
+        guard !Task.isCancelled, scenePhase == .active, navigation == nil, failedLayout == nil,
+              currentPage?.layout.geometry == geometry, pagingTouch == nil else { return }
+        let origin = CGPoint(x: geometry.width * 0.48, y: geometry.height * 0.34)
+        let delta = bookmarkPullThreshold + 10
+        let now = ProcessInfo.processInfo.systemUptime
+        let down = ReadingTouch(phase: .began, location: origin, translation: .zero, time: now - 0.18, history: [])
+        let moved = ReadingTouch(phase: .moved, location: CGPoint(x: origin.x, y: origin.y + delta),
+                                 translation: CGSize(width: 0, height: delta), time: now, history: [])
+        updatePagingTouch(down, geometry: geometry, preview: false)
+        updatePagingTouch(moved, geometry: geometry, preview: false)
+    }
+
     /// Opens the same panels and editing transitions used by live interactions, but only when
     /// the isolated visual-suite launch explicitly selects a reference board.
     private func applyReviewRouteIfReady() {
@@ -2420,7 +2445,6 @@ struct Reader: View {
         case "D5":
             // Only actual marks in this real TextKit page can substantiate D5.
             if bookmarksOnPage.count >= 2 { openPageBookmarks() }
-        case "D6": bookmarkPull = bookmarkPullThreshold
         case "F1":
             if let span = reviewQuoteRange() {
                 selectionSnapshot = span

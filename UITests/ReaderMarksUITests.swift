@@ -21,20 +21,34 @@ final class ReaderMarksUITests: XCTestCase {
         app.buttons["marks.detail." + one].tap()
         let viewDetails = app.buttons["查看详情"]
         XCTAssertTrue(viewDetails.waitForExistence(timeout: 4)); viewDetails.tap()
-        XCTAssertTrue(app.staticTexts["此记录没有摘录。"].exists)
-        app.buttons["删除书签"].tap()
-        app.buttons["删除"].tap()
+        // The action tray dismisses before the detail sheet is in the
+        // accessibility tree. Keep the exact content assertion, and wait
+        // for the new sheet rather than checking the old frame.
+        let emptyExcerpt = app.staticTexts["此记录没有摘录。"]
+        XCTAssertTrue(emptyExcerpt.waitForExistence(timeout: 10), app.debugDescription)
+        let remove = app.buttons["删除书签"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 6), app.debugDescription)
+        remove.tap()
+        let confirm = app.buttons["删除"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 6), app.debugDescription)
+        confirm.tap()
         let second = app.buttons["marks.jump." + two]
         XCTAssertTrue(second.waitForExistence(timeout: 5)); XCTAssertFalse(app.buttons["marks.jump." + one].exists)
         app.buttons["查看全部记录"].tap()
-        app.buttons["marks.detail." + note].tap()
-        XCTAssertTrue(viewDetails.waitForExistence(timeout: 4)); viewDetails.tap()
-        app.buttons["marks.edit"].tap()
+        let noteDetails = app.buttons["marks.detail." + note]
+        XCTAssertTrue(noteDetails.waitForExistence(timeout: 8), app.debugDescription)
+        noteDetails.tap()
+        XCTAssertTrue(viewDetails.waitForExistence(timeout: 6)); viewDetails.tap()
+        let edit = app.buttons["marks.edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 10), app.debugDescription)
+        edit.tap()
         let field = app.textViews["note.text"]
         XCTAssertTrue(field.waitForExistence(timeout: 6)); field.tap(); field.typeText(" draft")
         app.buttons["note.cancel"].tap()
         XCTAssertTrue(app.buttons["继续编辑"].waitForExistence(timeout: 4))
-        app.buttons["继续编辑"].tap(); XCTAssertTrue((field.value as? String)?.contains("draft") == true)
+        app.buttons["继续编辑"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue((field.value as? String)?.contains("draft") == true)
         app.buttons["note.save"].tap()
         XCTAssertTrue(marked.waitForExistence(timeout: 6))
         app.terminate(); app.launch()

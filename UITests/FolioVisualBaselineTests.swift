@@ -510,7 +510,10 @@ final class FolioVisualReviewTests: XCTestCase {
             XCTAssertTrue(app.buttons["关闭返回按钮"].isHittable)
         case "D4": XCTAssertTrue(app.sliders["全书进度"].waitForExistence(timeout: 6))
         case "D5": requireLabel("本页书签", in: app)
-        case "D6": requireID("reader.chapterPage", in: app)
+        case "D6":
+            requireID("reader.chapterPage", in: app)
+            requireLabel("松手添加书签", in: app)
+            XCTAssertFalse(app.buttons["reader.pageBookmark"].exists, "A held pull has not committed a bookmark.")
         case "E1": requireLabel("重新识别目录", in: app); requireLabel("批量改名", in: app)
         case "E2": requireLabel("重新识别目录", in: app); requireLabel("应用新目录", in: app)
         case "E3": requireLabel("待核对", in: app)
