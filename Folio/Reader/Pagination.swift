@@ -26,9 +26,19 @@ struct PageGeometry: Hashable, Sendable {
         return max(54, leading - topInset) + (settings.topPadding ?? 0)
     }
     var bodyBottom: CGFloat { max(normalBodyTop + font.lineHeight + 8, height - footerSpace - (settings.bottomPadding ?? 0)) }
-    var numberFont: UIFont { editorialFaces.font(.display, size: folioChrome ? 15 : 26) }
-    var titleFont: UIFont { editorialFaces.font(.display, size: 32) }
-    var runningTitleFont: UIFont { editorialFaces.font(.runningTitle, size: 14) }
+    // Keep the installed display face as an explicit user override. Without one,
+    // chapter labels and titles use the same two faces for measuring and rendering.
+    var numberFont: UIFont {
+        if folioChrome && !editorialFaces.hasDisplay { return FolioTypeface.chapterNumber(size: 15) }
+        return editorialFaces.font(.display, size: folioChrome ? 15 : 26)
+    }
+    var titleFont: UIFont {
+        if folioChrome && !editorialFaces.hasDisplay {
+            return FolioTypeface.readingSerif(size: 32, weight: 900)
+        }
+        return editorialFaces.font(.display, size: 32)
+    }
+    var runningTitleFont: UIFont { editorialFaces.font(.runningTitle, size: folioChrome ? 13 : 14) }
     var font: UIFont { settings.font(size: settings.size) }
 
     struct Opening {
@@ -738,6 +748,8 @@ struct PageText: UIViewRepresentable {
     var selectEndpoint: (NSRange) -> Void
     var selectionChanged: (NSRange?, CGRect?) -> Void
     var initialReviewRange: NSRange? = nil
+    var systemSelectionIsActive: () -> Bool = { true }
+    var systemSelectionChanged: (ReaderSelectionActions?) -> Void = { _ in }
 
     private var geometryUsesFolioChrome: Bool { pagination.geometry.folioChrome }
 
@@ -768,6 +780,7 @@ struct PageText: UIViewRepresentable {
         if previous.selectionEpoch != selectionEpoch {
             textView.selectedRange = NSRange(location: 0, length: 0)
             textView.resignFirstResponder()
+            coordinator.selectionActions.clear()
         }
         // Keep UITextView's selection interaction installed while the page handles the endpoint press.
         if textView.isUserInteractionEnabled == selectingAcrossPages {
@@ -797,10 +810,15 @@ struct PageText: UIViewRepresentable {
         #endif
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+    @MainActor final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: PageText
         var didRender = false
+        let selectionActions = ReaderSelectionActionBridge()
         private var selectionUpdate = 0
+
+        private var selectionContext: ReaderSelectionActionBridge.Context {
+            .init(layout: parent.pagination.id, page: parent.index, epoch: parent.selectionEpoch)
+        }
         lazy var endpointPress = UILongPressGestureRecognizer(target: self, action: #selector(longPressEndpoint(_:)))
 
         init(parent: PageText) { self.parent = parent }
@@ -832,6 +850,12 @@ struct PageText: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            selectionActions.selectionDidChange(in: textView)
+            enqueueSelection(from: textView)
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            selectionActions.clear()
             enqueueSelection(from: textView)
         }
 
@@ -850,6 +874,17 @@ struct PageText: UIViewRepresentable {
                 let selected = Self.validSelection(textView.selectedRange, in: textView)
                     ?? menuRange.flatMap { Self.validSelection($0, in: textView) }
                 self.parent.selectionChanged(selected, selected == nil ? nil : Self.selectionBounds(textView))
+                if let selected {
+                    let actions = self.selectionActions.snapshot(
+                        for: textView, range: selected, context: self.selectionContext,
+                        currentContext: { [weak self] in self?.selectionContext },
+                        isActive: { [weak self] in self?.parent.systemSelectionIsActive() == true }
+                    )
+                    self.parent.systemSelectionChanged(actions)
+                } else {
+                    self.selectionActions.clear()
+                    self.parent.systemSelectionChanged(nil)
+                }
             }
         }
 
@@ -887,7 +922,12 @@ struct PageText: UIViewRepresentable {
             if parent.geometryUsesFolioChrome {
                 // Even when UIKit only asks for a menu (e.g. VoiceOver), route a valid
                 // range to Folio. Suppress the system menu even for an empty caret.
-                if let validated { enqueueSelection(from: textView, menuRange: validated) }
+                if let validated {
+                    selectionActions.record(suggestedActions, from: textView, range: validated, context: selectionContext)
+                    enqueueSelection(from: textView, menuRange: validated)
+                } else {
+                    selectionActions.clear()
+                }
                 return UIMenu(children: [])
             }
             guard let range = validated else { return nil }

@@ -304,6 +304,7 @@ struct FontRolesPage: View {
                 FolioDivider()
                 specimen("正文", example: "这行文字预览当前的正文字体。",
                          face: Font(settings.font(size: bodySize)), detail: "正文使用排版面板里选定的字体。")
+                    .padding(.top, 14)
                 FolioDivider()
                 DisclosureGroup("查看本机实际字体") {
                     VStack(alignment: .leading, spacing: 10) {

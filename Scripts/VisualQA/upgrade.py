@@ -33,20 +33,32 @@ CONTINUITY_MARKER = "FolioCIUpgradeContinuity.bin"
 MARKER_SIZE = 32
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
 IEND = b"\x00\x00\x00\x00IEND\xaeB\x60\x82"
+OCR_ATTEMPTS = (("shelf-region", 55), ("full-frame", 65), ("shelf-region", 55), ("full-frame", 65))
+OCR_BUDGET = 160
 
 # Offline host-side Vision checks only if the expected synthetic title is on screen.
 # It does not save, print, or upload recognized text.
 OCR_SWIFT = r"""
 import Foundation
+import CoreGraphics
 import Vision
 import Darwin
 
+guard CommandLine.arguments.count == 3,
+      ["shelf-region", "full-frame"].contains(CommandLine.arguments[2]) else { exit(4) }
 let request = VNRecognizeTextRequest()
 request.recognitionLevel = .accurate
 request.recognitionLanguages = ["zh-Hans", "en-US"]
 request.usesLanguageCorrection = true
 request.usesCPUOnly = true
 request.customWords = ["排版测试用书"]
+if CommandLine.arguments[2] == "shelf-region" {
+    // Left 64%, from 17% to 48% down. The genuine v2.9 row and both lines
+    // of the v3 cover title were within this region on iPhone 17 (1206 × 2622).
+    // Vision coordinates are normalized with a lower-left origin.
+    // The framework sees only a region of interest; no pixels are rewritten.
+    request.regionOfInterest = CGRect(x: 0, y: 0.52, width: 0.64, height: 0.31)
+}
 do {
     let image = VNImageRequestHandler(url: URL(fileURLWithPath: CommandLine.arguments[1]), options: [:])
     try image.perform([request])
@@ -283,31 +295,53 @@ def wait_for_seed(root, font, devices, udid, pid):
     raise ValueError(f"Timed out waiting for the frozen old binary to create its generated data: {error}")
 
 
-def screenshot(devices, udid, pid, destination, vision):
-    # Poll until the real screen reports the seeded title; a launch splash or a SpringBoard
-    # capture cannot become evidence. Keep only the identified, complete PNG.
-    last_failed = destination.with_suffix(".pending.png")
-    then = time.monotonic() + 45
+def screenshot(devices, udid, pid, destination, vision, log=print):
+    # A title found on a successful call is mandatory. Retry genuine captures
+    # instead of treating slow runner-side Vision startup as an app failure.
+    pending = destination.with_suffix(".pending.png")
+    deadline = time.monotonic() + OCR_BUDGET
+    timeouts = 0
+    tried = 0
     try:
-        while time.monotonic() < then:
+        for attempt, (mode, per_attempt_timeout) in enumerate(OCR_ATTEMPTS, 1):
+            if deadline - time.monotonic() < 1:
+                break
             assert_running(devices, udid, pid)
-            if last_failed.exists():
-                last_failed.unlink()
-            simctl(devices, "io", udid, "screenshot", "--type=png", str(last_failed))
-            data = last_failed.read_bytes()
+            if pending.exists():
+                pending.unlink()
+            simctl(devices, "io", udid, "screenshot", "--type=png", str(pending), timeout=20)
+            data = pending.read_bytes()
             width, height = png_size(data)
-            result = subprocess.run([str(vision), str(last_failed)], cwd=ROOT, timeout=25, check=False)
-            if result.returncode == 0:
-                assert_running(devices, udid, pid)
-                last_failed.rename(destination)
-                return {"file": destination.name, "sha256": sha256(data).hexdigest(), "width": width, "height": height,
-                        "source": "simctl io screenshot", "synthetic_title_present": True}
-            require(result.returncode == 3, "macOS Vision failed to check the screenshot")
-            time.sleep(1)
-        raise ValueError("Folio was running, but no real screenshot showed the seeded title on the normal shelf")
+            remaining = deadline - time.monotonic()
+            if remaining < 1:
+                break
+            tried = attempt
+            try:
+                result = subprocess.run([str(vision), str(pending), mode], cwd=ROOT,
+                                        timeout=min(per_attempt_timeout, remaining), check=False)
+            except subprocess.TimeoutExpired:
+                timeouts += 1
+                log(f"{destination.name}: Vision timed out on {mode}, attempt {attempt}/{len(OCR_ATTEMPTS)}.")
+            else:
+                if result.returncode == 0:
+                    assert_running(devices, udid, pid)
+                    require(pending.read_bytes() == data, "The original simulator PNG changed during recognition")
+                    pending.rename(destination)
+                    return {"file": destination.name, "sha256": sha256(data).hexdigest(),
+                            "width": width, "height": height, "source": "simctl io screenshot",
+                            "synthetic_title_present": True, "ocr_mode": mode,
+                            "ocr_attempts": tried, "ocr_timeouts": timeouts}
+                require(result.returncode == 3, "macOS Vision failed to check the screenshot")
+            pause = min(1, deadline - time.monotonic())
+            if attempt < len(OCR_ATTEMPTS) and pause > 0:
+                time.sleep(pause)
+        raise ValueError(
+            f"{destination.name}: no verified screenshot showed the seeded title on the normal shelf "
+            f"({tried} Vision attempts, {timeouts} timeouts)"
+        )
     finally:
-        if last_failed.exists():
-            last_failed.unlink()
+        if pending.exists():
+            pending.unlink()
 
 
 def run_upgrade(output, temp, prior, old_commit, candidate_commit):
@@ -361,7 +395,7 @@ def run_upgrade(output, temp, prior, old_commit, candidate_commit):
 
             log("Taking a genuine screenshot of the original application through its normal entry point.")
             pid = launch(devices, udid)
-            shots = [screenshot(devices, udid, pid, output / "v2.9.0-before.png", vision)]
+            shots = [screenshot(devices, udid, pid, output / "v2.9.0-before.png", vision, log=log)]
             simctl(devices, "terminate", udid, BUNDLE)
             compare_inventory(expected, read_inventory(standard, paths), "normal v2.9.0 launch")
 
@@ -380,7 +414,7 @@ def run_upgrade(output, temp, prior, old_commit, candidate_commit):
             for iteration in (1, 2):
                 log(f"Testing candidate normal cold launch {iteration}.")
                 pid = launch(devices, udid)
-                shots.append(screenshot(devices, udid, pid, output / f"v3.0.0-launch-{iteration}.png", vision))
+                shots.append(screenshot(devices, udid, pid, output / f"v3.0.0-launch-{iteration}.png", vision, log=log))
                 simctl(devices, "terminate", udid, BUNDLE)
                 current_data = get_container(devices, udid, "data")
                 checkpoint = verify_continuity(current_data, device_root, expected, token,

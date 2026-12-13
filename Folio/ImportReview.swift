@@ -142,7 +142,7 @@ struct ImportReview: View {
                     FolioSymbol(successful.isEmpty ? "warning" : "checkCircle", size: 49)
                         .foregroundStyle(FolioColors.accent)
                         .accessibilityHidden(true)
-                        .padding(.top, 51)
+                        .padding(.top, 48)
                     Text("已导入 \(successful.count) 本书")
                         .font(.folioSerif(28, .black))
                         .accessibilityLabel("已导入 \(successful.count) 本")
@@ -572,8 +572,10 @@ private struct ImportPreviewPanel: View {
                 }
             }
             .padding(16)
-            .padding(.vertical, 3)
+            .padding(.top, 4)
+            .padding(.bottom, 4)
             .background(FolioColors.surface, in: .rect(cornerRadius: 12))
+            .padding(.top, 4)
             if !result.excerpt.isEmpty {
                 sectionLabel("正文预览").padding(.top, 26)
                 Text(result.excerpt.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? result.excerpt)

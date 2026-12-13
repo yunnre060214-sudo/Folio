@@ -243,7 +243,7 @@ struct ReaderTypographyPanel: View {
             Button { showingRoles = true } label: {
                 SettingsFlatRow(title: "字体分工与替代", disclosure: true)
             }
-            .padding(.top, 12)
+            .padding(.top, 24)
         }
     }
 

@@ -67,7 +67,24 @@ final class ReaderMarksUITests: XCTestCase {
         holdText()
         let cross = app.buttons["cross.start.extend"]
         if !cross.waitForExistence(timeout: 2) { holdText(64, 19) }
-        XCTAssertTrue(cross.waitForExistence(timeout: 4), app.debugDescription); cross.tap()
+        XCTAssertTrue(cross.waitForExistence(timeout: 4), app.debugDescription)
+        // Which suggested actions iOS supplies depends on language and runtime.
+        // Never invoke one during CI; exercise the secondary tray and dismissal
+        // when UIKit actually offers it, then reuse the same live text selection.
+        let system = app.buttons["reader.selection.system.open"]
+        if system.waitForExistence(timeout: 2) {
+            XCTAssertTrue(system.isHittable, app.debugDescription)
+            system.tap()
+            let back = app.buttons["reader.selection.system.back"]
+            XCTAssertTrue(back.waitForExistence(timeout: 4))
+            XCTAssertFalse(cross.exists)
+            back.tap()
+            XCTAssertTrue(cross.waitForExistence(timeout: 4))
+            print("Verified native suggested-actions tray opens and closes on a live text selection.")
+        } else {
+            print("No concrete UIKit suggestion on this device for this selection.")
+        }
+        cross.tap()
         let next = app.buttons["选择下一页"]
         XCTAssertTrue(next.waitForExistence(timeout: 4)); next.tap()
         let selectionPage = app.staticTexts["cross.chapterPage"]

@@ -21,9 +21,30 @@ final class ReaderPatchUITests: XCTestCase {
         XCTAssertEqual(original[0], 1)
         XCTAssertGreaterThan(original[1], 7, "Must exceed the old partial pagination prefix")
         let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.43))
-        center.tap(); app.buttons["排版"].tap()
-        for _ in 0..<3 { app.buttons["typography.size.plus"].tap() }
-        app.buttons["typography.done"].tap()
+        center.tap()
+        let typography = app.buttons["排版"]
+        waitForStableTypographyControl(typography, in: app)
+        typography.tap()
+        let plus = app.buttons["typography.size.plus"]
+        let size = app.descendants(matching: .any)["typography.size.value"].firstMatch
+        let done = app.buttons["typography.done"]
+        func visibleSize() -> Double? {
+            guard let value = size.value as? String,
+                  let amount = value.split(whereSeparator: \.isWhitespace).first else { return nil }
+            return Double(amount)
+        }
+        for _ in 0..<3 {
+            waitForStableTypographyControl(plus, in: app)
+            let before = try XCTUnwrap(visibleSize())
+            plus.tap()
+            let stepped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                visibleSize() == before + 0.5
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [stepped], timeout: 6), .completed,
+                           "A tap on + did not increase the displayed font size by 0.5pt. AX hierarchy:\n\(app.debugDescription)")
+        }
+        waitForStableTypographyControl(done, in: app)
+        done.tap()
         center.tap()
         XCTAssertTrue(page.waitForExistence(timeout: 14))
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

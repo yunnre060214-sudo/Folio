@@ -21,7 +21,10 @@ with zipfile.ZipFile(ipa) as archive:
     require(info["CFBundleIdentifier"] == "io.github.yunnre060214.folio", "Bundle ID changed")
     require(info["CFBundleShortVersionString"] == version, "Version does not match")
     require(info["CFBundleVersion"] == build, "Build number does not match")
-    require(info["CFBundleSupportedPlatforms"] == ["iPhoneOS"], "IPA must target an iPhone")
+    require(info["CFBundleSupportedPlatforms"] == ["iPhoneOS"] and 1 in info["UIDeviceFamily"],
+            "IPA must support iPhone hardware")
+    require(not any(name.startswith(base + "_CodeSignature/") or name.endswith("/embedded.mobileprovision")
+                    for name in archive.namelist()), "A sideload package must not include private signing material")
     require(info.get("MinimumOSVersion") == "17.0", "The IPA must support iOS 17.0")
     require(info.get("CADisableMinimumFrameDurationOnPhone") is True, "High refresh rate is not enabled")
     require(base + "Assets.car" in archive.namelist(), "App icon assets are missing")
@@ -50,6 +53,11 @@ with zipfile.ZipFile(ipa) as archive:
     for marker in (b"folio-review-seawind", b"folio-review-math", b"-folio-review-board",
                    b"FOLIO_QA_FACE", b"-folio-test-session"):
         require(marker not in executable, "The release binary contains a simulator-only route or fixture")
+    # Check the actual release executable, not just the fixture file names.
+    for title in ("海风来信", "雪线以北", "月亮与钟楼", "草木小记", "数学札记", "飞鸟归城",
+                  "排版测试用书", "船离开码头的时候，天还没有亮。"):
+        require(all(title.encode(encoding) not in executable for encoding in ("utf-8", "utf-16-le")),
+                "A simulator-only book title or passage leaked into the release binary")
     magic, cpu, _, file_type, commands, _, _, _ = struct.unpack_from("<8I", executable)
     require(magic == 0xFEEDFACF and cpu == 0x0100000C and file_type == 2, "Expected an arm64 Mach-O executable")
     offset = 32

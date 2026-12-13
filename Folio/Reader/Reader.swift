@@ -116,6 +116,8 @@ struct Reader: View {
     @State private var selectionSnapshot: NSRange?
     @State private var selectionEpoch = 0
     @State private var selectionBounds: CGRect?
+    @State private var systemSelectionActions: ReaderSelectionActions?
+    @State private var showingSystemSelectionActions = false
     @State private var nativeShare: String?
     @State private var crossStartPage: Int?
     @State private var crossEndPage: Int?
@@ -144,7 +146,6 @@ struct Reader: View {
     @State private var heldReviewSelection: NSRange?
     @State private var reviewDelayedLayout: UUID?
     @State private var reviewCrossAnchorPage: Int?
-    @State private var reviewCrossReturned = false
     #endif
     @State private var focusedBookmarks: Set<UUID>?
     @State private var markDraft: MarkDraft?
@@ -242,7 +243,6 @@ struct Reader: View {
         .task(id: currentPage?.id ?? (richTotal > 0 ? -2 : (formatted ? -3 : -1))) {
             #if DEBUG && targetEnvironment(simulator)
             applyReviewRouteIfReady()
-            completeReviewCrossIfReady()
             #endif
         }
         .task(id: bookmarkNoticeID) {
@@ -395,8 +395,14 @@ struct Reader: View {
                 .overlay(alignment: .top) {
                     if let snapshot = selectionSnapshot, !editingTypography, panel == nil, compactPanel == nil,
                        markDraft == nil, crossPageSelection == nil, chapterEdit == nil {
-                        selectionActions(snapshot)
+                        selectionActions(snapshot, in: geometry)
                             .padding(.top, selectionToolbarY(in: geometry))
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if editingTypography && typographyScopeConfirmation == nil {
+                        typographyPreviewEdge(paper: paper, panelHeight: panelHeight, textSize: settings.size)
+                            .transition(reduceMotion ? .identity : .opacity)
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -411,9 +417,11 @@ struct Reader: View {
                             .opacity(typographyScopeConfirmation == nil ? 1 : 0)
                             .accessibilityHidden(typographyScopeConfirmation != nil)
                             .allowsHitTesting(typographyScopeConfirmation == nil)
-                            .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
+                            // Keep the targets at their final coordinates from the first
+                            // interactive frame, even when switching rapidly from the dock.
+                            .transition(reduceMotion ? .identity : .opacity)
                     } else if controls {
-                        bottomBar
+                        bottomBar.transition(reduceMotion ? .identity : .opacity)
                     } else if let notice = bookmarkNotice {
                         bookmarkFeedback(notice).padding(.bottom, 58)
                     } else if waitingForReaderLayout(geometry) {
@@ -443,6 +451,26 @@ struct Reader: View {
                 }
         }
 
+    }
+
+    /// Hide only the partial glyphs at the temporary preview edge. Do not change
+    /// the page geometry, TextKit ranges, panel frame, touch targets or AX hierarchy.
+    private func typographyPreviewEdge(paper: ReadingSettings.Paper, panelHeight: CGFloat,
+                                       textSize: CGFloat) -> some View {
+        let paperColor = Color(uiColor: paper.background)
+        let featherHeight = min(26, max(19, textSize))
+        let fullyOpaqueAt = 1 - 9 / featherHeight
+        return VStack(spacing: 0) {
+            LinearGradient(stops: [
+                .init(color: paperColor.opacity(0), location: 0),
+                .init(color: paperColor, location: fullyOpaqueAt),
+                .init(color: paperColor, location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+            .frame(height: featherHeight)
+            Color.clear.frame(height: panelHeight)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func readingViewport(geometry: PageGeometry, paper: ReadingSettings.Paper, editing: Bool) -> some View {
@@ -589,6 +617,8 @@ struct Reader: View {
                              if initialReviewSelection == nil {
                                  selectionSnapshot = nil
                                  selectionBounds = nil
+                                 systemSelectionActions = nil
+                                 showingSystemSelectionActions = false
                              }
                              return
                          }
@@ -598,11 +628,24 @@ struct Reader: View {
                          guard span.length > 0 else { return }
                          pagingTouch?.ownedByTextSelection = true
                          selection = true
-                         if selectionSnapshot != span { selectionSnapshot = span }
+                         if selectionSnapshot != span {
+                             selectionSnapshot = span
+                             systemSelectionActions = nil
+                             showingSystemSelectionActions = false
+                         }
                          let frame = bounds?.offsetBy(dx: geometry.leftMargin, dy: bodyTop)
                          if selectionBounds != frame { selectionBounds = frame }
                          if controls { controls = false }
-                     }, initialReviewRange: isActive() ? initialReviewSelection : nil)
+                     }, initialReviewRange: isActive() ? initialReviewSelection : nil,
+                        systemSelectionIsActive: {
+                            isActive() && navigation == nil && landingPage == nil && crossPageSelection == nil
+                                && panel == nil && compactPanel == nil && markDraft == nil && chapterEdit == nil
+                                && scenePhase == .active
+                        }, systemSelectionChanged: { snapshot in
+                            guard isActive(), selectionSnapshot != nil else { return }
+                            systemSelectionActions = snapshot
+                            if snapshot == nil { showingSystemSelectionActions = false }
+                        })
                 .frame(width: bodySize.width, height: bodySize.height)
                 .offset(x: geometry.leftMargin, y: bodyTop)
         }
@@ -630,7 +673,7 @@ struct Reader: View {
         .padding(.leading, pagination.geometry.leftMargin)
         .padding(.trailing, pagination.geometry.rightMargin)
         .frame(height: 44)
-        .offset(y: 5)
+        .offset(y: pagination.geometry.bottomInset > 20 ? 7 : 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(FolioQA.isBoard("A2") ? "review.A2" : FolioQA.isBoard("A6") ? "review.A6" : "reader.footer")
@@ -654,7 +697,7 @@ struct Reader: View {
                         if geometry.height >= 440 {
                             Rectangle()
                                 .fill(Color(uiColor: ReaderOverlayPalette.warning(on: paper)))
-                                .frame(width: 29, height: 2)
+                                .frame(width: 29, height: 3)
                                 .offset(y: 31)
                                 .allowsHitTesting(false)
                         }
@@ -793,6 +836,8 @@ struct Reader: View {
     private func clearCapturedSelection() {
         selectionSnapshot = nil
         selectionBounds = nil
+        systemSelectionActions = nil
+        showingSystemSelectionActions = false
         selection = false
         #if DEBUG && targetEnvironment(simulator)
         heldReviewSelection = nil
@@ -823,7 +868,7 @@ struct Reader: View {
         return max(0, min(geometry.height - stripHeight, selectionBounds.maxY + 12))
     }
 
-    private func selectionActions(_ span: NSRange) -> some View {
+    private func primarySelectionActions(_ span: NSRange) -> some View {
         HStack(spacing: 0) {
             crossAction("复制", id: "start.copy") {
                 if let text = readableSelection(span) { UIPasteboard.general.string = text }
@@ -843,16 +888,92 @@ struct Reader: View {
                 crossAction("分享", id: "start.share") { shareSelection(span) }
             }
         }
+    }
+
+    private func selectionActions(_ span: NSRange, in geometry: PageGeometry) -> some View {
+        let more = systemSelectionActions
+        let top = selectionToolbarY(in: geometry)
+        let stripHeight: CGFloat = typeSize.isAccessibilitySize ? 64 : 55
+        // When the selection touches the page's top, both the toolbar and its
+        // disclosure go below the handles. Otherwise keep them above the text.
+        let hintBelow = top + stripHeight + 46 <= geometry.height
+            && (top < 46 || top >= (selectionBounds?.maxY ?? CGFloat.greatestFiniteMagnitude))
+        return Group {
+            if showingSystemSelectionActions, let more {
+                systemSelectionRow(more)
+            } else {
+                primarySelectionActions(span)
+            }
+        }
         .frame(minHeight: 55)
         .buttonStyle(.plain)
         .foregroundStyle(FolioColors.onAccent)
         .background(FolioColors.ink, in: RoundedRectangle(cornerRadius: 15))
+        .contentShape(Rectangle())
+        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { swipe in
+            guard more != nil, abs(swipe.translation.width) > abs(swipe.translation.height) * 1.6 else { return }
+            if swipe.translation.width < 0 && !showingSystemSelectionActions { showingSystemSelectionActions = true }
+            if swipe.translation.width > 0 && showingSystemSelectionActions { showingSystemSelectionActions = false }
+        })
+        .overlay(alignment: hintBelow ? .bottomTrailing : .topTrailing) {
+            if more != nil && !showingSystemSelectionActions {
+                Button { showingSystemSelectionActions = true } label: {
+                    HStack(spacing: 2) {
+                        Text("更多操作").font(.folio(11, .medium))
+                        FolioSymbol("right", size: 13, weight: .light)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(FolioColors.ink, in: Capsule())
+                    .foregroundStyle(FolioColors.onAccent)
+                    .frame(minWidth: 64, minHeight: 44, alignment: hintBelow ? .topTrailing : .bottomTrailing)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("系统选字操作")
+                .accessibilityHint("也可以在选字工具栏向左滑")
+                .accessibilityIdentifier("reader.selection.system.open")
+                .offset(y: hintBelow ? 46 : -46)
+            }
+        }
         .padding(.horizontal, 16)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(FolioQA.isBoard("F1") ? "review.F1" : "reader.selection")
         .accessibilityAction(named: Text("分享所选文字")) { shareSelection(span) }
         .accessibilityAction(named: Text("取消选区")) { clearCapturedSelection() }
-        .accessibilityAction(.escape) { clearCapturedSelection() }
+        .accessibilityAction(.escape) {
+            if showingSystemSelectionActions { showingSystemSelectionActions = false }
+            else { clearCapturedSelection() }
+        }
+    }
+
+    private func systemSelectionRow(_ actions: ReaderSelectionActions) -> some View {
+        HStack(spacing: 0) {
+            Button { showingSystemSelectionActions = false } label: {
+                FolioSymbol("left", size: 23, weight: .light)
+                    .frame(width: 44, height: 53)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("返回选字工具")
+            .accessibilityIdentifier("reader.selection.system.back")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(actions.items) { item in
+                        Button {
+                            if !actions.perform(item.id) { systemSelectionActions = nil }
+                            showingSystemSelectionActions = false
+                        } label: {
+                            Text(item.title)
+                                .font(.folio(15, .medium)).lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .frame(minWidth: 44, minHeight: 53)
+                                .contentShape(Rectangle())
+                        }
+                    }
+                }
+            }
+        }
+        .frame(height: typeSize.isAccessibilitySize ? 64 : 55)
     }
 
     private func readableSelection(_ span: NSRange) -> String? {
@@ -973,7 +1094,14 @@ struct Reader: View {
     private var crossPageAccessibilityID: String {
         if FolioQA.isBoard("F2") { return "review.F2" }
         #if DEBUG && targetEnvironment(simulator)
-        if FolioQA.isBoard("L5"), reviewCrossReturned, crossPageSelection?.endpoint != nil { return "review.L5" }
+        // XCUITest must turn to the next real page, long-press a glyph, then
+        // turn back to this exact page without clearing the live excerpt.
+        if FolioQA.isBoard("L5"), let origin = reviewCrossAnchorPage,
+           currentPage?.id == origin, crossStartPage == 1, crossEndPage == 2,
+           let pick = crossPageSelection, let endpoint = pick.endpoint,
+           endpoint.location >= NSMaxRange(pick.anchor), landingPage == nil, navigation == nil {
+            return "review.L5"
+        }
         #endif
         return "reader.crossPage"
     }
@@ -2259,7 +2387,6 @@ struct Reader: View {
             if let span = reviewQuoteRange(), let page = currentPage, page.layout.pages.indices.contains(page.index + 1) {
                 beginCross(span)
                 reviewCrossAnchorPage = page.id
-                turn(1)
             }
         case "M1": richType = true
         case "M3": if bookmarkOnPage == nil { toggleBookmark() }
@@ -2269,28 +2396,6 @@ struct Reader: View {
             navigation = jump
         default: break
         }
-    }
-
-    private func completeReviewCrossIfReady() {
-        guard FolioQA.isBoard("L5"), let originID = reviewCrossAnchorPage,
-              let pick = crossPageSelection, let originPageNumber = crossStartPage,
-              let page = currentPage, navigation == nil, landingPage == nil else { return }
-        if pick.endpoint != nil {
-            if page.id == originID { reviewCrossReturned = true }
-            return
-        }
-        let originChapter = document.index(containing: pick.anchor.location)
-        guard page.chapter == originChapter, page.index == originPageNumber,
-              page.id != originID else { return }
-        let actual = page.layout.sourceRange(of: page.index)
-        guard actual.length > 0, actual.location < source.length,
-              actual.location >= NSMaxRange(pick.anchor) else { return }
-        let endpoint = source.rangeOfComposedCharacterSequence(at: actual.location)
-        guard NSMaxRange(endpoint) <= NSMaxRange(actual) else { return }
-        selectCrossEndpoint(endpoint, pageIndex: page.index)
-        // Restore the real anchor page for the comparison, with the real excerpt still open.
-        turn(-1)
-        if currentPage?.id == originID { reviewCrossReturned = true }
     }
 
     private func reviewQuoteRange() -> NSRange? {

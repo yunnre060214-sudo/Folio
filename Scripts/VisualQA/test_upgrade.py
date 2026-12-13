@@ -4,9 +4,10 @@ import json
 import os
 import plistlib
 import struct
+import subprocess
 import unittest
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import upgrade
 
@@ -230,6 +231,111 @@ class ContractTests(unittest.TestCase):
             upgrade.png_size(signature(1206, 2622)[:-4])
         with self.assertRaisesRegex(ValueError, "portrait"):
             upgrade.png_size(signature(2622, 1206))
+
+
+    def png_envelope(self, padding):
+        # Mocked simulator output for process handling only, never CI screenshot evidence.
+        return upgrade.PNG + struct.pack(">II", 1206, 2622) + padding * 14 + upgrade.IEND
+
+    def fake_capture(self, frames):
+        inputs = iter(frames)
+
+        def run_capture(devices, opcode, udid, action, kind, output, **kwargs):
+            self.assertEqual((opcode, action, kind), ("io", "screenshot", "--type=png"))
+            Path(output).write_bytes(next(inputs))
+
+        return run_capture
+
+    def test_ocr_timeout_retries_and_saves_only_successful_raw_capture(self):
+        first, second = self.png_envelope(b"A"), self.png_envelope(b"B")
+        destination = self.root / "normal.png"
+        logger = Mock()
+        timeout = subprocess.TimeoutExpired(["VerifyShelf"], 55)
+        hit = subprocess.CompletedProcess(["VerifyShelf"], 0)
+        with patch.object(upgrade, "simctl", side_effect=self.fake_capture([first, second])), \
+             patch.object(upgrade, "assert_running") as running, \
+             patch.object(upgrade.subprocess, "run", side_effect=[timeout, hit]) as ocr, \
+             patch.object(upgrade.time, "sleep"):
+            result = upgrade.screenshot(self.root, "device", 123, destination, self.root / "VerifyShelf", log=logger)
+        self.assertEqual(result["ocr_mode"], "full-frame")
+        self.assertEqual(result["ocr_attempts"], 2)
+        self.assertEqual(result["ocr_timeouts"], 1)
+        self.assertTrue(result["synthetic_title_present"])
+        self.assertEqual(destination.read_bytes(), second)
+        self.assertEqual(result["sha256"], upgrade.sha256(second).hexdigest())
+        self.assertFalse(destination.with_suffix(".pending.png").exists())
+        self.assertEqual([call.args[0][-1] for call in ocr.call_args_list], ["shelf-region", "full-frame"])
+        self.assertEqual([call.kwargs["timeout"] for call in ocr.call_args_list], [55, 65])
+        self.assertEqual(running.call_count, 3)
+        logger.assert_called_once()
+        self.assertIn("Vision timed out", logger.call_args.args[0])
+
+    def test_ocr_foreground_success_after_regional_miss_requires_full_title(self):
+        data = self.png_envelope(b"C")
+        destination = self.root / "normal.png"
+        miss = subprocess.CompletedProcess(["VerifyShelf"], 3)
+        hit = subprocess.CompletedProcess(["VerifyShelf"], 0)
+        with patch.object(upgrade, "simctl", side_effect=self.fake_capture([data, data])), \
+             patch.object(upgrade, "assert_running"), patch.object(upgrade.time, "sleep"), \
+             patch.object(upgrade.subprocess, "run", side_effect=[miss, hit]):
+            result = upgrade.screenshot(self.root, "device", 123, destination, self.root / "VerifyShelf")
+        self.assertEqual(result["ocr_mode"], "full-frame")
+        self.assertEqual(result["ocr_timeouts"], 0)
+        self.assertEqual(destination.read_bytes(), data)
+
+    def test_ocr_exhaustion_and_invalid_result_never_produce_evidence(self):
+        scenarios = (
+            (subprocess.TimeoutExpired(["VerifyShelf"], 55), len(upgrade.OCR_ATTEMPTS), r"4 Vision attempts, 4 timeouts"),
+            (subprocess.CompletedProcess(["VerifyShelf"], 3), len(upgrade.OCR_ATTEMPTS), r"4 Vision attempts, 0 timeouts"),
+            (subprocess.CompletedProcess(["VerifyShelf"], 4), 1, "Vision failed"),
+        )
+        for answer, attempts, error in scenarios:
+            with self.subTest(answer=answer):
+                destination = self.root / "never-verified.png"
+                images = [self.png_envelope(b"D")] * attempts
+                with patch.object(upgrade, "simctl", side_effect=self.fake_capture(images)), \
+                     patch.object(upgrade, "assert_running"), patch.object(upgrade.time, "sleep"), \
+                     patch.object(upgrade.subprocess, "run", side_effect=[answer] * attempts) as ocr:
+                    with self.assertRaisesRegex(ValueError, error):
+                        upgrade.screenshot(self.root, "device", 123, destination, self.root / "VerifyShelf", log=Mock())
+                self.assertEqual(ocr.call_count, attempts)
+                self.assertFalse(destination.exists())
+                self.assertFalse(destination.with_suffix(".pending.png").exists())
+
+    def test_ocr_total_budget_limits_subprocess_timeout_and_retries(self):
+        destination = self.root / "over-budget.png"
+        with patch.object(upgrade, "OCR_BUDGET", 20), \
+             patch.object(upgrade, "simctl", side_effect=self.fake_capture([self.png_envelope(b"E")])), \
+             patch.object(upgrade, "assert_running"), \
+             patch.object(upgrade.time, "monotonic", side_effect=[0, 0, 5, 20, 20]), \
+             patch.object(upgrade.subprocess, "run", side_effect=subprocess.TimeoutExpired(["VerifyShelf"], 15)) as ocr:
+            with self.assertRaisesRegex(ValueError, "1 Vision attempts, 1 timeouts"):
+                upgrade.screenshot(self.root, "device", 123, destination, self.root / "VerifyShelf", log=Mock())
+        ocr.assert_called_once()
+        self.assertEqual(ocr.call_args.kwargs["timeout"], 15)
+        self.assertFalse(destination.exists())
+
+    def test_ocr_cannot_substitute_a_modified_screenshot_or_a_dead_app(self):
+        destination = self.root / "normal.png"
+        hit = subprocess.CompletedProcess(["VerifyShelf"], 0)
+
+        def altered(arguments, **kwargs):
+            Path(arguments[1]).write_bytes(self.png_envelope(b"X"))
+            return hit
+
+        with patch.object(upgrade, "simctl", side_effect=self.fake_capture([self.png_envelope(b"F")])), \
+             patch.object(upgrade, "assert_running"), patch.object(upgrade.subprocess, "run", side_effect=altered):
+            with self.assertRaisesRegex(ValueError, "original simulator PNG changed"):
+                upgrade.screenshot(self.root, "device", 123, destination, self.root / "VerifyShelf")
+        self.assertFalse(destination.exists())
+
+        with patch.object(upgrade, "simctl", side_effect=self.fake_capture([self.png_envelope(b"F")])), \
+             patch.object(upgrade, "assert_running", side_effect=[None, ValueError("App died")]), \
+             patch.object(upgrade.subprocess, "run", return_value=hit):
+            with self.assertRaisesRegex(ValueError, "App died"):
+                upgrade.screenshot(self.root, "device", 123, destination, self.root / "VerifyShelf")
+        self.assertFalse(destination.exists())
+        self.assertFalse(destination.with_suffix(".pending.png").exists())
 
 
 if __name__ == "__main__":

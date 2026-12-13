@@ -363,6 +363,7 @@ final class FolioVisualReviewTests: XCTestCase {
         }
         app.launch()
         if board == "C5" { driveBatchImport(app) }
+        if board == "L5" { driveCrossExcerpt(app) }
         if board == "J4" {
             // Enter the real global typography screen and test its reset action.
             // Do not present a confirmation from a background with no such control.
@@ -427,6 +428,39 @@ final class FolioVisualReviewTests: XCTestCase {
         guard read, let low = values.min(), let high = values.max(), Int(high) - Int(low) >= 50 else { return false }
         let mean = values.reduce(0) { $0 + Int($1) } / values.count
         return values.lazy.filter { abs(Int($0) - mean) > 24 }.prefix(55).count == 55
+    }
+
+    @MainActor
+    private func driveCrossExcerpt(_ app: XCUIApplication) {
+        let page = app.staticTexts["cross.chapterPage"]
+        func requirePage(_ number: Int) {
+            let expected = NSPredicate(format: "value BEGINSWITH %@", "\(number) / ")
+            let arrived = XCTNSPredicateExpectation(predicate: expected, object: page)
+            XCTAssertEqual(XCTWaiter.wait(for: [arrived], timeout: 16), .completed, app.debugDescription)
+        }
+        let next = app.buttons["选择下一页"]
+        XCTAssertTrue(next.waitForExistence(timeout: 25), app.debugDescription)
+        requirePage(1)
+        XCTAssertTrue(next.isHittable)
+        next.tap()
+        requirePage(2)
+        let text = app.descendants(matching: .any).matching(identifier: "reading-text").firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 10))
+        let copy = app.buttons["cross.copy"]
+        // Line wraps and indents vary across phones. Only a real glyph hit in
+        // the displayed native text view can produce the regular excerpt tray.
+        let points: [CGVector] = [.init(dx: 86, dy: 15), .init(dx: 75, dy: 47),
+                                  .init(dx: 120, dy: 81), .init(dx: 60, dy: 100)]
+        for offset in points {
+            text.coordinate(withNormalizedOffset: .zero).withOffset(offset).press(forDuration: 0.95)
+            if copy.waitForExistence(timeout: 3) { break }
+        }
+        XCTAssertTrue(copy.exists, app.debugDescription)
+        requirePage(2)
+        XCTAssertTrue(app.staticTexts["cross.status"].label.contains("第 1 页至第 2 页"))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.27)).tap()
+        requirePage(1)
+        XCTAssertTrue(copy.exists, "Returning to the anchor must not discard the selected endpoint.")
     }
 
     @MainActor

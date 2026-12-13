@@ -123,7 +123,7 @@ struct DirectoryPanel: View {
                     } else { ProgressView().accessibilityLabel("正在查找章节") }
                 }
             }
-            .padding(.top, searching ? (filtered.isEmpty ? 0 : 6) : 16)
+            .padding(.top, searching && filtered.isEmpty ? 0 : 8)
         }
         .background(FolioColors.paper.ignoresSafeArea())
         .foregroundStyle(FolioColors.ink)
@@ -355,7 +355,7 @@ struct SearchPanel: View {
             CommittedSearchField(prompt: "搜索当前书籍", text: current.query, clearLabel: "清空全文搜索", changed: updateQuery)
                 .frame(height: 48)
                 .padding(.horizontal, FolioDesign.inset)
-                .padding(.top, 18)
+                .padding(.top, 21)
 
             if sections.isEmpty {
                 if busy || (!current.term.isEmpty && finishedQuery != current.term) {
@@ -366,7 +366,7 @@ struct SearchPanel: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     DirectoryEmptyState(title: "没有匹配的内容", detail: "请检查标点和空格，或换个关键词。",
-                                        icon: "search", actionTitle: "重新搜索", topInset: 99, actionGap: 48, action: { updateQuery("") })
+                                        icon: "search", actionTitle: "重新搜索", topInset: 96, actionGap: 48, action: { updateQuery("") })
                         .directoryReview(FolioQA.isBoard("K2"), "K2")
                 }
             } else {
@@ -374,8 +374,8 @@ struct SearchPanel: View {
                     .font(.folio(14, .medium)).foregroundStyle(FolioColors.accent)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, FolioDesign.inset)
-                    .padding(.top, 24)
-                    .padding(.bottom, 12)
+                    .padding(.top, 28)
+                    .padding(.bottom, 5)
                     .directoryReview(FolioQA.isBoard("D2"), "D2")
 
                 List {
@@ -385,7 +385,7 @@ struct SearchPanel: View {
                                 let hit = entry.hit
                                 Button { jump(hit) } label: {
                                     HStack(spacing: 12) {
-                                        excerpt(hit).font(.folio(15)).foregroundStyle(FolioColors.secondaryInk).lineLimit(4)
+                                        excerpt(hit, bodyStart: document.chapters[section.id].bodyStart).font(.folio(15)).foregroundStyle(FolioColors.secondaryInk).lineLimit(4)
                                         Spacer(minLength: 8)
                                         FolioSymbol("right", size: 19)
                                             .foregroundStyle(FolioColors.secondaryInk).accessibilityHidden(true)
@@ -403,7 +403,7 @@ struct SearchPanel: View {
                             Text(document.chapters[section.id].displayTitle)
                                 .font(.folioSerif(18, .semibold)).foregroundStyle(FolioColors.ink)
                                 .textCase(nil)
-                                .padding(.top, 3)
+                                .padding(.top, section.id == sections.first?.id ? 3 : 10)
                                 .padding(.bottom, 6)
                         }
                     }
@@ -493,14 +493,19 @@ struct SearchPanel: View {
         }
     }
 
-    private func excerpt(_ hit: SearchHit) -> Text {
+    private func excerpt(_ hit: SearchHit, bodyStart: Int) -> Text {
         let original = hit.excerpt as NSString
         let terminals = CharacterSet(charactersIn: "。！？!?")
         var lower = 0
         var upper = original.length
         if !showingAllLoadedHits {
+            // The group header already displays the chapter title. For a body hit,
+            // skip the heading when it happens to be in the canonical context window.
+            if hit.offset >= bodyStart {
+                lower = max(0, hit.match.location - (hit.offset - bodyStart))
+            }
             let before = original.rangeOfCharacter(from: terminals, options: [.backwards],
-                range: NSRange(location: 0, length: hit.match.location))
+                range: NSRange(location: lower, length: hit.match.location - lower))
             if before.location != NSNotFound { lower = NSMaxRange(before) }
             let after = original.rangeOfCharacter(from: terminals, options: [],
                 range: NSRange(location: NSMaxRange(hit.match), length: original.length - NSMaxRange(hit.match)))
@@ -536,6 +541,7 @@ private struct CommittedSearchField: View {
                 .foregroundStyle(FolioColors.secondaryInk)
                 .padding(.leading, 14)
             NativeCommittedSearchField(prompt: prompt, text: text, changed: changed)
+                .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
             if !text.isEmpty {
                 Button { changed("") } label: {
                     FolioSymbol("close", size: 19)
@@ -552,6 +558,15 @@ private struct CommittedSearchField: View {
     }
 }
 
+/// The SwiftUI capsule already owns both ornaments. A standalone search field
+/// keeps text, marked input, placeholder and caret in a single native rectangle,
+/// without relying on the private leading icon width of a particular UISearchBar.
+final class FolioSearchInput: UISearchTextField {
+    override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: min(4, bounds.width / 2), dy: 0) }
+    override func editingRect(forBounds bounds: CGRect) -> CGRect { textRect(forBounds: bounds) }
+    override func placeholderRect(forBounds bounds: CGRect) -> CGRect { textRect(forBounds: bounds) }
+}
+
 private struct NativeCommittedSearchField: UIViewRepresentable {
     let prompt: String
     let text: String
@@ -559,39 +574,46 @@ private struct NativeCommittedSearchField: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(changed: changed) }
 
-    func makeUIView(context: Context) -> UISearchBar {
-        let field = UISearchBar()
-        field.searchBarStyle = .minimal
+    func makeUIView(context: Context) -> FolioSearchInput {
+        let field = FolioSearchInput(frame: .zero)
         field.placeholder = prompt
+        field.accessibilityLabel = prompt
+        field.accessibilityTraits.insert(.searchField)
         field.autocapitalizationType = .none
+        field.returnKeyType = .search
         field.text = text
         field.delegate = context.coordinator
-        field.searchTextField.font = UIFont.preferredFont(forTextStyle: .body)
-        field.searchTextField.textColor = UIColor(FolioColors.ink)
-        field.searchTextField.adjustsFontForContentSizeCategory = true
-        field.searchTextField.backgroundColor = .clear
-        field.searchTextField.clearButtonMode = .never
-        field.searchTextField.leftViewMode = .never
+        field.font = UIFont.preferredFont(forTextStyle: .body)
+        field.textColor = UIColor(FolioColors.ink)
+        field.adjustsFontForContentSizeCategory = true
+        field.backgroundColor = .clear
+        field.borderStyle = .none
+        field.leftView = nil
+        field.leftViewMode = .never
+        field.clearButtonMode = .never
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.addTarget(context.coordinator, action: #selector(Coordinator.edited(_:)), for: .editingChanged)
         return field
     }
 
-    func updateUIView(_ field: UISearchBar, context: Context) {
+    func updateUIView(_ field: FolioSearchInput, context: Context) {
         context.coordinator.changed = changed
-        if field.searchTextField.markedTextRange == nil, field.text != text { field.text = text }
+        if field.markedTextRange == nil, field.text != text { field.text = text }
     }
 
-    final class Coordinator: NSObject, UISearchBarDelegate {
+    final class Coordinator: NSObject, UISearchTextFieldDelegate {
         var changed: (String) -> Void
         init(changed: @escaping (String) -> Void) { self.changed = changed }
 
-        func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
-            if searchBar.searchTextField.markedTextRange == nil { changed(searchText) }
+        @objc func edited(_ field: UITextField) {
+            if field.markedTextRange == nil { changed(field.text ?? "") }
         }
 
-        func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
-            searchBar.searchTextField.unmarkText()
-            changed(searchBar.text ?? "")
-            searchBar.resignFirstResponder()
+        func textFieldShouldReturn(_ field: UITextField) -> Bool {
+            field.unmarkText()
+            edited(field)
+            field.resignFirstResponder()
+            return true
         }
     }
 }

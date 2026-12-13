@@ -39,9 +39,9 @@ struct ReaderRunningHeader: View {
             }
             .font(font)
             .foregroundStyle(ink)
-            .frame(height: 22)
+            .frame(height: 19)
             Spacer(minLength: 0)
-            FolioDivider(color: ink.opacity(0.23))
+            FolioDivider(color: ink.opacity(0.18))
         }
         .frame(height: 36)
         .accessibilityHidden(true)

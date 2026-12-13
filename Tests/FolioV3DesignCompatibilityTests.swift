@@ -123,6 +123,47 @@ final class FolioV3DesignCompatibilityTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testSearchFieldNeverOffsetsTheInsertionPointOrHintOutsideItsOwnBounds() {
+        let field = FolioSearchInput(frame: .zero)
+        for direction in [UISemanticContentAttribute.forceLeftToRight, .forceRightToLeft] {
+            field.semanticContentAttribute = direction
+            for width in [CGFloat(120), 195, 260, 310] {
+                field.bounds = CGRect(x: 0, y: 0, width: width, height: 44)
+                field.placeholder = "在本书中搜索"
+                for value in ["", "渡口", String(repeating: "ملف 目录🌊", count: 20)] {
+                    field.text = value
+                    field.layoutIfNeeded()
+                    let area = field.textRect(forBounds: field.bounds)
+                    XCTAssertEqual(area, field.editingRect(forBounds: field.bounds))
+                    XCTAssertEqual(area, field.placeholderRect(forBounds: field.bounds))
+                    XCTAssertTrue(field.bounds.contains(area))
+                    XCTAssertEqual(area.minX, 4, accuracy: 0.01)
+                    XCTAssertEqual(area.width, width - 8, accuracy: 0.01)
+                }
+            }
+        }
+    }
+
+    func testFolioChapterOpeningUsesTheDesignFacesIndependentlyOfBodyOverrides() throws {
+        var page = PageGeometry(width: 402, height: 784, topInset: 62, bottomInset: 28,
+                                settings: .factory, folioChrome: true)
+        let sans = try XCTUnwrap(UIFont(name: FolioTypeface.sans, size: 15))
+        let serif = try XCTUnwrap(UIFont(name: FolioTypeface.serif, size: 32))
+        XCTAssertEqual(page.numberFont.familyName, sans.familyName)
+        XCTAssertEqual(page.titleFont.familyName, serif.familyName)
+        XCTAssertEqual(page.numberFont.pointSize, 15)
+        XCTAssertEqual(page.titleFont.pointSize, 32)
+        XCTAssertEqual(page.runningTitleFont.pointSize, 13)
+        let title = page.titleFont
+        let number = page.numberFont
+        page.settings.size = 31
+        page.settings.fontName = "Menlo-Regular"
+        XCTAssertEqual(page.titleFont, title)
+        XCTAssertEqual(page.numberFont, number)
+        XCTAssertNotEqual(page.font.familyName, title.familyName)
+    }
+
     func testBuiltInFontNamesLoadAndVariableSerifUsesDifferentNativeWeights() throws {
         let names = [FolioTypeface.sans, FolioTypeface.serif, FolioTypeface.numbers, FolioTypeface.brand]
         let preV3Names = ["NotoSansSC-Thin", "NotoSerifSC-ExtraLight", "DMSans-9ptRegular", "Newsreader16pt-Regular"]

@@ -11,7 +11,7 @@ enum FolioTypeface {
 
     /// Use a named face when Core Text exposes it, or explicitly set the OpenType
     /// weight axis on the variable face. The same UIFont feeds layout and drawing.
-    static func readingSerif(size: CGFloat, weight: Int) -> UIFont {
+    private static func variableFace(_ base: String, size: CGFloat, weight: Int) -> UIFont? {
         let name: String
         switch weight {
         case 900...: name = "Black"
@@ -20,13 +20,23 @@ enum FolioTypeface {
         case 500...: name = "Medium"
         default: name = "Regular"
         }
-        if let face = UIFont(name: "FolioUINotoSerifSC-" + name, size: size) { return face }
-        if let face = UIFont(name: serif, size: size) {
+        let family = base.prefix(while: { $0 != "-" })
+        if let face = UIFont(name: String(family) + "-" + name, size: size) { return face }
+        if let face = UIFont(name: base, size: size) {
             let variation = UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String)
             let wght = NSNumber(value: 0x77676874)
             let descriptor = face.fontDescriptor.addingAttributes([variation: [wght: NSNumber(value: weight)]])
             return UIFont(descriptor: descriptor, size: size)
         }
+        return nil
+    }
+
+    static func chapterNumber(size: CGFloat) -> UIFont {
+        variableFace(sans, size: size, weight: 500) ?? .systemFont(ofSize: size, weight: .medium)
+    }
+
+    static func readingSerif(size: CGFloat, weight: Int) -> UIFont {
+        if let face = variableFace(serif, size: size, weight: weight) { return face }
         if let song = UIFont(name: weight >= 600 ? "STSongti-SC-Bold" : "STSongti-SC-Regular", size: size) {
             return song
         }

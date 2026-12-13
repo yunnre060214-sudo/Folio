@@ -1,6 +1,38 @@
 import UIKit
 import XCTest
 
+/// Wait for the control users can actually touch, not just for an element whose
+/// accessibility identity exists during the reader's animated layout change.
+@MainActor
+func waitForStableTypographyControl(_ element: XCUIElement, in app: XCUIApplication,
+                                    timeout: TimeInterval = 8, file: StaticString = #filePath,
+                                    line: UInt = #line) {
+    var stableFrame: CGRect?
+    var stableSince: TimeInterval = 0
+    let predicate = NSPredicate { _, _ in
+        guard element.exists, element.isHittable else {
+            stableFrame = nil
+            return false
+        }
+        let frame = element.frame
+        guard !frame.isEmpty, !frame.isInfinite, !frame.isNull else {
+            stableFrame = nil
+            return false
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if frame != stableFrame {
+            stableFrame = frame
+            stableSince = now
+            return false
+        }
+        return now - stableSince >= 0.26
+    }
+    let ready = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+    XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: timeout), .completed,
+                   "Control \(element) never reached a stable hittable frame. AX hierarchy:\n\(app.debugDescription)",
+                   file: file, line: line)
+}
+
 final class ReaderTypographyUITests: XCTestCase {
     @MainActor
     func testChangingPaperInLiveTypographyIsReflectedInPreferences() throws {
@@ -142,9 +174,11 @@ final class ReaderTypographyUITests: XCTestCase {
         book.tap()
         XCTAssertTrue(app.staticTexts["reader.progress"].waitForExistence(timeout: 12))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).tap()
-        app.buttons["排版"].tap()
+        let typography = app.buttons["排版"]
+        waitForStableTypographyControl(typography, in: app)
+        typography.tap()
         let scope = app.buttons["typography.scope"]
-        XCTAssertTrue(scope.waitForExistence(timeout: 5))
+        waitForStableTypographyControl(scope, in: app)
         XCTAssertEqual(scope.value as? String, "通用排版")
         scope.tap()
         app.buttons["仅为本书调整"].tap()

@@ -496,7 +496,7 @@ struct Shelf: View {
 
                     if layout == .covers && !showSearch {
                         let columns = [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 142 : 99), spacing: 20)]
-                        LazyVGrid(columns: columns, spacing: 18) {
+                        LazyVGrid(columns: columns, spacing: 16) {
                             ForEach(books) { book in bookButton(book).id(book.id) }
                         }
                         .scrollTargetLayout()
