@@ -42,6 +42,8 @@ case "$1 $2" in
     "api "*) if [[ $SCENARIO == stale ]]; then echo "newer"; else echo "$GITHUB_SHA"; fi ;;
     "release view")
         if [[ $SCENARIO == issued ]]; then echo false
+        elif [[ $SCENARIO == foreign ]]; then
+            if [[ "$*" == *targetCommitish* ]]; then echo "$GITHUB_SHA"; elif [[ "$*" == *author* ]]; then echo foreign; else echo true; fi
         elif [[ $SCENARIO == unrelated ]]; then
             if [[ "$*" == *targetCommitish* ]]; then echo another; else echo true; fi
         else exit 1; fi ;;
@@ -79,7 +81,7 @@ esac
         self.assertTrue(entry["downloadURL"].endswith(f"/v{self.version}/{self.ipa.name}"))
 
     def test_do_not_overwrite_or_publish_foreign_release(self):
-        for scenario in ["stale", "conflict", "unrelated", "issued"]:
+        for scenario in ["stale", "conflict", "unrelated", "foreign", "issued"]:
             with self.subTest(scenario=scenario):
                 result = self.run_case(scenario)
                 self.assertEqual(result.returncode == 0, scenario == "issued")

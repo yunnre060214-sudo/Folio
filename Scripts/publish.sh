@@ -8,8 +8,8 @@ ipa="dist/Folio-$version.ipa"
 icon="Folio/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 source="dist/Folio-Source.json"
 base="https://github.com/$GITHUB_REPOSITORY"
-[[ "$GITHUB_REF" == refs/heads/main && -s "$ipa" && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-[[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+[[ "$GITHUB_REF" == refs/heads/main && -s "$ipa" && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Refusing invalid release input."; exit 1; }
+[[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo "Checked-out commit mismatch."; exit 1; }
 
 ensure_target() {
     local tagged current
@@ -26,8 +26,12 @@ if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
         exit 0
     fi
     # Only resume a draft created by this job for this exact revision.
-    [[ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)" == "$GITHUB_SHA" ]]
-    [[ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json author --jq .author.login)" == "github-actions[bot]" ]]
+    target=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)
+    author=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json author --jq .author.login)
+    if [[ "$target" != "$GITHUB_SHA" || "$author" != "github-actions[bot]" ]]; then
+        echo "Refusing to modify a draft owned by someone else or targeting another revision."
+        exit 1
+    fi
 else
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
         --title "Folio $version" --notes-file RELEASE_NOTES.md

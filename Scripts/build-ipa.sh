@@ -42,7 +42,7 @@ if setting("MARKETING_VERSION") != sys.argv[1]:
 print(setting("CURRENT_PROJECT_VERSION"))
 PY_VERSION
 )
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build_number" =~ ^[0-9]+$ ]]
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build_number" =~ ^[0-9]+$ ]] || exit 1
 python3 -B Scripts/design_fonts.py
 xcodegen generate
 if [[ "${1:-}" != --package-only && ( "${GITHUB_ACTIONS:-}" == true || "${1:-}" == --test || "${1:-}" == --test-only ) ]]; then
