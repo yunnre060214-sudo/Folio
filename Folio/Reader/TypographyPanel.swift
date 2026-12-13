@@ -36,13 +36,16 @@ struct ReaderTypographyPanel: View {
     @State private var page = Page.settings
     @State private var showingRoles = false
     @State private var initializedReview = false
+    @State private var compactHeight = false
+
+    private var dense: Bool { bookOnly != nil && compactHeight && !typeSize.isAccessibilitySize }
 
     var body: some View {
         VStack(spacing: 0) {
             if bookOnly != nil {
                 Capsule().fill(FolioColors.handle)
                     .frame(width: 40, height: 4)
-                    .padding(.top, 10)
+                    .padding(.top, dense ? 6 : 10)
                     .accessibilityHidden(true)
                 header
             }
@@ -68,6 +71,9 @@ struct ReaderTypographyPanel: View {
             }
         }
         .buttonStyle(.plain)
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.height < 300
+        } action: { compactHeight = $0 }
         .accessibilityAction(.escape) {
             if page != .settings { page = .settings }
             else { done?() }
@@ -119,8 +125,8 @@ struct ReaderTypographyPanel: View {
                 panelAction("返回排版") { page = .settings }
             }
         }
-        .frame(minHeight: 52)
-        .padding(.bottom, 6)
+        .frame(minHeight: dense ? 44 : 52)
+        .padding(.bottom, dense ? 3 : 6)
     }
 
     private var pageTitle: String {
@@ -151,7 +157,7 @@ struct ReaderTypographyPanel: View {
             } else {
                 tabs
                 panelScroll { settingsRows }.id(section)
-                    .padding(.top, 6)
+                    .padding(.top, dense ? 2 : 6)
             }
         }
     }
@@ -171,8 +177,8 @@ struct ReaderTypographyPanel: View {
                 fontMenu
                 FolioDivider()
                 if draft.usesSystemTypeface { boldControl; FolioDivider() }
-                lineSpacing
-                letterSpacing
+                lineSpacing.padding(.top, 8)
+                letterSpacing.padding(.top, 6)
                 Button { showingRoles = true } label: {
                     SettingsFlatRow(title: "字体分工与替代", disclosure: true)
                 }
@@ -206,6 +212,8 @@ struct ReaderTypographyPanel: View {
                 SettingsFlatRow(title: "恢复出厂排版", leadingIcon: "undo",
                                 disclosure: true, color: FolioColors.destructive, height: 74)
             }
+            .padding(.top, section == .text ? 6 : 0)
+            .accessibilityIdentifier("typography.reset.defaults")
             FolioDivider()
             if section == .text { textDetailsRow; FolioDivider() }
         }
@@ -214,7 +222,7 @@ struct ReaderTypographyPanel: View {
     private var textDetailsRow: some View {
         Button { page = .textDetails } label: {
             SettingsFlatRow(title: "纸色与间距", value: library.appearance.reading.title,
-                            disclosure: true, height: 59)
+                            disclosure: true, height: dense ? 46 : 59)
         }
         // VoiceOver announcements name the persisted setting; on-screen copy names the subpage.
         .accessibilityLabel("阅读纸色")
@@ -284,7 +292,7 @@ struct ReaderTypographyPanel: View {
             FolioDivider()
             Button { reset() } label: {
                 SettingsFlatRow(title: "恢复出厂排版", leadingIcon: "undo",
-                                disclosure: true, color: FolioColors.destructive, height: 75)
+                                disclosure: true, color: FolioColors.destructive, height: dense ? 54 : 75)
             }
             FolioDivider()
         }
@@ -308,7 +316,7 @@ struct ReaderTypographyPanel: View {
                 }
             }
             .foregroundStyle(selected ? FolioColors.accent : FolioColors.ink)
-            .frame(minHeight: 75)
+            .frame(minHeight: dense ? 58 : 75)
             .contentShape(Rectangle())
         }
         .accessibilityLabel(title)
@@ -363,7 +371,7 @@ struct ReaderTypographyPanel: View {
                 sizeStep(1)
             }
         }
-        .frame(minHeight: 61)
+        .frame(minHeight: dense ? 46 : 61)
     }
 
     private func changeSize(_ direction: Double) { draft.stepSize(direction); commit() }
@@ -386,7 +394,7 @@ struct ReaderTypographyPanel: View {
         Toggle("系统粗体", isOn: immediate(Binding(get: { draft.bodyWeight == .bold },
                                               set: { draft.bodyWeight = $0 ? .bold : .standard })))
             .font(.folio(16))
-            .frame(minHeight: 57)
+            .frame(minHeight: dense ? 46 : 57)
             .accessibilityIdentifier("typography.systemBold")
     }
 
@@ -431,7 +439,7 @@ struct ReaderTypographyPanel: View {
                 .frame(minWidth: typeSize.isAccessibilitySize ? nil : 58, alignment: .trailing)
                 .accessibilityHidden(true)
         }
-        .frame(minHeight: 49)
+        .frame(minHeight: dense ? 44 : 49)
         .settingsReviewAnchor(name == "左边距" ? "G2" : "")
     }
 
@@ -441,7 +449,7 @@ struct ReaderTypographyPanel: View {
         let selected = draft.fontName == ReadingSettings.systemSerifFontName ? ReadingSettings.systemSerifFontLabel :
             (bodyFonts.first { $0.name == draft.fontName }.map { library.displayName(for: $0) } ?? "系统黑体")
         return Button { page = .typefaces } label: {
-            SettingsFlatRow(title: "正文字体", value: selected, disclosure: true)
+            SettingsFlatRow(title: "正文字体", value: selected, disclosure: true, height: dense ? 46 : 57)
         }
         .accessibilityLabel("字体").accessibilityValue(selected)
         .accessibilityHint("选择正文字体，或管理本机字体")
@@ -465,7 +473,7 @@ struct ReaderTypographyPanel: View {
                 panelAction("导入字体文件", action: importFont).frame(maxWidth: .infinity)
                 panelAction("管理已导入字体", action: manageFonts).frame(maxWidth: .infinity)
             }
-            .padding(.bottom, 23)
+            .padding(.bottom, dense ? 8 : 23)
         }
     }
 
@@ -485,7 +493,7 @@ struct ReaderTypographyPanel: View {
                 }
             }
             .foregroundStyle(selected ? FolioColors.accent : FolioColors.ink)
-            .frame(minHeight: 50)
+            .frame(minHeight: dense ? 44 : 50)
             .contentShape(Rectangle())
         }
         .accessibilityLabel(title)
@@ -508,7 +516,7 @@ struct ReaderTypographyPanel: View {
             VStack(spacing: 0, content: content)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, 6)
+                .padding(.bottom, dense ? 3 : 6)
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)

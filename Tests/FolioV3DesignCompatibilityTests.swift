@@ -21,7 +21,14 @@ final class FolioV3DesignCompatibilityTests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(FolioSymbol.opticalSizes.count, 36)
+        // The other two Figma names, signal and wifi, belong to the iOS status bar.
+        let inAppSymbols: Set<String> = [
+            "addmark", "arrow", "book", "check", "checkcircle", "clock", "close", "edit", "file",
+            "font", "grid", "info", "left", "link", "list", "mark", "marked", "minus", "more",
+            "notes", "pen", "pin", "plus", "progress", "refresh", "right", "search", "settings",
+            "share", "shelf", "sort", "toc", "trash", "undo", "warning"
+        ]
+        XCTAssertEqual(Set(FolioSymbol.opticalSizes.keys), inAppSymbols)
         XCTAssertEqual(variants.count, 61)
         XCTAssertEqual(FolioSymbol("checkCircle", size: 49).assetName(designation: "light"),
                        "FolioSymbol-checkcircle-light-49")

@@ -29,6 +29,8 @@ SEED_MARKS = (
     ("00000000-0000-0000-0000-000000000003", "note", 0, "窗外的雨停了", "旧笔记"),
 )
 REGULAR = ("library.json", "library-recovery.json", "appearance.json")
+CONTINUITY_MARKER = "FolioCIUpgradeContinuity.bin"
+MARKER_SIZE = 32
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
 IEND = b"\x00\x00\x00\x00IEND\xaeB\x60\x82"
 
@@ -203,6 +205,37 @@ def compare_inventory(expected, actual, stage):
     require(not mismatch, f"{stage}: changed seeded file(s): {', '.join(mismatch)}")
 
 
+def application_support(data, device_root):
+    contained(data, device_root)
+    require(data.is_dir() and not data.is_symlink(), "Invalid simulator data container")
+    support = data
+    for part in ("Library", "Application Support"):
+        support /= part
+        require(support.is_dir() and not support.is_symlink(), "Invalid simulator Application Support directory")
+    return contained(support, data)
+
+
+def create_continuity_marker(data, device_root):
+    # Solely called in the old app's already-seeded private CI container, before install.
+    path = application_support(data, device_root) / CONTINUITY_MARKER
+    require(not path.is_symlink(), "Invalid legacy continuity marker path")
+    token = os.urandom(MARKER_SIZE)
+    with path.open("xb") as file:
+        file.write(token)
+    return token
+
+
+def verify_continuity(data, device_root, expected, token, stage):
+    support = application_support(data, device_root)
+    path = support / CONTINUITY_MARKER
+    require(path.is_file() and not path.is_symlink(), f"{stage}: missing or invalid continuity marker")
+    require(path.stat().st_size == MARKER_SIZE and path.read_bytes() == token,
+            f"{stage}: continuity marker changed")
+    actual = read_inventory(support / "Folio", set(expected))
+    compare_inventory(expected, actual, stage)
+    return {"stage": stage, "marker_verified": True, "validated_file_count": len(actual)}
+
+
 def manifest(data):
     return [{"file": path, "bytes": len(value), "sha256": sha256(value).hexdigest()}
             for path, value in sorted(data.items())]
@@ -289,6 +322,7 @@ def run_upgrade(output, temp, prior, old_commit, candidate_commit):
         log("Building the pinned prior Debug and candidate Release simulator applications.")
         old_app, old = build(prior, work / "prior-build", "Debug", "2.9.0")
         new_app, new = build(ROOT, work / "candidate-build", "Release", "3.0.0")
+        require(str(old["build"]) == "5", "The pinned v2.9.0 source checkout should produce simulator build 5")
         require(old["binary_sha256"] != new["binary_sha256"], "The two compiled apps cannot have the same executable")
         vision_src, vision = work / "VerifyShelf.swift", work / "VerifyShelf"
         vision_src.write_text(OCR_SWIFT, encoding="utf-8")
@@ -308,6 +342,7 @@ def run_upgrade(output, temp, prior, old_commit, candidate_commit):
             simctl(devices, "install", udid, str(old_app), timeout=150)
             require(app_descriptor(get_container(devices, udid, "app"), "2.9.0")["binary_sha256"] == old["binary_sha256"],
                     "Simulator did not install the compiled legacy binary")
+            device_root = devices / udid
             data = get_container(devices, udid, "data")
             standard = data / "Library" / "Application Support" / "Folio"
             require(not standard.exists() and not standard.is_symlink(), "Fresh simulator unexpectedly already has Folio data")
@@ -330,34 +365,49 @@ def run_upgrade(output, temp, prior, old_commit, candidate_commit):
             simctl(devices, "terminate", udid, BUNDLE)
             compare_inventory(expected, read_inventory(standard, paths), "normal v2.9.0 launch")
 
+            token = create_continuity_marker(data, device_root)
             log("Replacing the installed app without uninstalling or reseeding the data container.")
             simctl(devices, "install", udid, str(new_app), timeout=180)
-            require(get_container(devices, udid, "data") == data, "In-place install did not preserve the app data container")
+            installed_data = get_container(devices, udid, "data")
             require(app_descriptor(get_container(devices, udid, "app"), "3.0.0")["binary_sha256"] == new["binary_sha256"],
                     "Simulator did not install the compiled candidate binary")
-            compare_inventory(expected, read_inventory(standard, paths), "after in-place install")
+            relocated = installed_data != data
+            checkpoint = verify_continuity(installed_data, device_root, expected, token, "after install, before launch")
+            checks = [{**checkpoint, "container_relocated_from_prior": relocated}]
+            log("Verified the one-time continuity marker and five byte-identical files before launch; "
+                f"application container relocated: {str(relocated).lower()}.")
 
             for iteration in (1, 2):
                 log(f"Testing candidate normal cold launch {iteration}.")
                 pid = launch(devices, udid)
                 shots.append(screenshot(devices, udid, pid, output / f"v3.0.0-launch-{iteration}.png", vision))
                 simctl(devices, "terminate", udid, BUNDLE)
-                compare_inventory(expected, read_inventory(standard, paths), f"candidate cold launch {iteration}")
+                current_data = get_container(devices, udid, "data")
+                checkpoint = verify_continuity(current_data, device_root, expected, token,
+                                               f"after candidate cold launch {iteration}")
+                checks.append({**checkpoint, "container_relocated_from_prior": current_data != data,
+                               "container_relocated_from_install": current_data != installed_data})
 
             require(len({(shot["width"], shot["height"]) for shot in shots}) == 1, "Simulator screenshot dimensions changed")
             result = {
                 "passed": True, "operation": "in-place simctl install, no uninstall",
                 "device": PHONE, "runtime": runtime, "xcode": xcode,
-                "prior": {**old, "commit": old_commit}, "candidate": {**new, "commit": candidate_commit},
-                "source": "synthetic library bytes written by the unmodified v2.9.0 simulator binary",
+                "prior": {**old, "commit": old_commit, "provenance": "Debug simulator build from pinned source",
+                          "published_ipa_used": False},
+                "candidate": {**new, "commit": candidate_commit},
+                "source": "synthetic library bytes written by the unmodified v2.9.0 source-built simulator app (build 5)",
+                "container_continuity": {
+                    "relocated_during_install": relocated, "marker_bytes": MARKER_SIZE,
+                    "marker_sha256": sha256(token).hexdigest(), "marker_replayed": False, "checkpoints": checks,
+                },
                 "screenshots": shots, "validated_byte_identical_files": manifest(expected),
                 "data_checks": ["before and after original normal launch", "after in-place install",
                                 "after each of two candidate normal cold launches"],
                 "scope": "One local TXT, source at zero, a chapter, two bookmarks, a note, appearance and an imported font. "
                          "No real accounts, personal files, user device, original import files, or physical iPhone were used.",
             }
-            (output / "index.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            log("Verified all five legacy data files are byte-identical and the shelf title was visible at all three launches.")
+            log("Verified the continuity marker and all five legacy data files are byte-identical, "
+                "and the shelf title was visible at all three launches.")
         finally:
             # These commands cannot see devices outside the freshly allocated --set.
             for action in ("shutdown", "delete"):
@@ -365,6 +415,11 @@ def run_upgrade(output, temp, prior, old_commit, candidate_commit):
                     simctl(devices, action, udid, timeout=40)
                 except (OSError, subprocess.SubprocessError) as error:
                     log(f"Disposable simulator cleanup reported: {type(error).__name__}.")
+
+    # After simulator cleanup no further log writes can invalidate the evidence manifest.
+    evidence_names = [shot["file"] for shot in shots] + ["upgrade.log"]
+    result["evidence_files"] = manifest({name: (output / name).read_bytes() for name in evidence_names})
+    (output / "index.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def main():

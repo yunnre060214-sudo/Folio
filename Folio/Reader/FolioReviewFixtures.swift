@@ -117,6 +117,7 @@ import UIKit
                         plain.paragraphSpacing = 0
                         plain.lineSpacing = 8
                         plain.topPadding = 16
+                        plain.compactBlankLines = false
                         book.typography = plain
                     }
                 }
@@ -298,7 +299,10 @@ import UIKit
         }
         let currentPage: [(String, ReadingMark.Kind, UUID, String)] = [
             ("船离开码头的时候，天还没有亮。", .bookmark, id(1), ""),
-            ("我在甲板上拆开那封信。", .bookmark, id(2), ""),
+            // D5 needs two *different* real offsets on the opened page even on
+            // the smallest iPhone. Both anchors live in the first short paragraph.
+            (board == "D5" ? "雾从两岸慢慢合拢，把沿江的灯火一盏盏收了进去。"
+                          : "我在甲板上拆开那封信。", .bookmark, id(2), ""),
         ]
         let records: [(String, ReadingMark.Kind, UUID, String)] = [
             (selectedQuote, .note, noteID, initialNote),

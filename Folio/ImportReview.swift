@@ -387,7 +387,7 @@ private struct ImportPreviewPanel: View {
     @ScaledMetric(relativeTo: .body) private var rowHeight = 58.0
 
     private enum ImportDetails: String, Identifiable {
-        case file, directory, existing
+        case file, directory, issues, existing
         var id: String { rawValue }
     }
 
@@ -408,8 +408,10 @@ private struct ImportPreviewPanel: View {
                 duplicateActions(preview: activePreview, book: duplicate)
             }
         }
-        .sheet(item: $details) { destination in
-            detailPage(destination, preview: activePreview, sameTitle: sameTitle)
+        .fullScreenCover(item: $details) { destination in
+            ImportDetailsScreen(page: destination, preview: activePreview, rule: options.rule,
+                                filename: fileLabel, formattedBytes: formattedBytes, format: source.format.name,
+                                existing: sameTitle, existingChapterCount: oldChapterCount) { details = nil }
         }
         .task(id: options) {
             let request = options
@@ -545,17 +547,17 @@ private struct ImportPreviewPanel: View {
 
     private func parsedPreview(_ result: PreparedBook) -> some View {
         let chapters = result.item.document.chapters
-        let warnings = result.report?.warnings ?? []
+        let reviewCount = result.report?.reviewCount ?? 0
         return VStack(alignment: .leading, spacing: 0) {
             if let warning = result.encodingWarning {
                 Text(warning).font(.folio(14)).foregroundStyle(FolioColors.warning)
                     .padding(.bottom, 18)
             }
-            Button { details = .directory } label: {
+            Button { details = reviewCount > 0 ? .issues : .directory } label: {
                 HStack {
                     sectionLabel("目录预览")
                     Spacer(minLength: 8)
-                    Text("\(chapters.count) 章" + (warnings.isEmpty ? "" : "   ·   \(warnings.count) 处待核对"))
+                    Text("\(chapters.count) 章" + (reviewCount > 0 ? "   ·   \(reviewCount) 处待核对" : ""))
                         .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
                 }
                 .frame(minHeight: FolioDesign.tapTarget)
@@ -743,45 +745,181 @@ private struct ImportPreviewPanel: View {
         choose(title: "章节规则", cancelTitle: "完成", choices: ChapterRule.folioChoices(selection: $options.rule))
     }
 
-    private func detailPage(_ page: ImportDetails, preview: PreparedBook?, sameTitle: Book?) -> some View {
-        NavigationStack {
-            List {
-                switch page {
-                case .directory:
-                    if let preview {
-                        ChapterPreview(chapters: preview.item.document.chapters, report: preview.report, rule: options.rule)
+    private struct ImportDetailsScreen: View {
+        @State var page: ImportDetails
+        let preview: PreparedBook?
+        let rule: ChapterRule
+        let filename: String
+        let formattedBytes: String
+        let format: String
+        let existing: Book?
+        let existingChapterCount: Int?
+        let close: () -> Void
+
+        // Start with the issue breakdown when opened from a warning badge. From there,
+        // the shared issue page returns to the same prepared document's complete directory.
+        @State private var returnsFromFile = false
+        @State private var returnsFromDirectory = false
+
+        init(page: ImportDetails, preview: PreparedBook?, rule: ChapterRule,
+             filename: String, formattedBytes: String, format: String, existing: Book?,
+             existingChapterCount: Int?, close: @escaping () -> Void) {
+            _page = State(initialValue: page)
+            self.preview = preview
+            self.rule = rule
+            self.filename = filename
+            self.formattedBytes = formattedBytes
+            self.format = format
+            self.existing = existing
+            self.existingChapterCount = existingChapterCount
+            self.close = close
+        }
+
+        var body: some View {
+            Group {
+                if page == .issues, let preview, let report = preview.report {
+                    let document = preview.item.document
+                    ChapterReviewDetails(scan: ChapterScan(chapters: document.chapters, report: report),
+                                         source: document.text as NSString, showingIssues: true,
+                                         goBack: { page = .directory })
+                } else {
+                    detailsPage
+                }
+            }
+            .background(FolioColors.paper.ignoresSafeArea())
+            .foregroundStyle(FolioColors.ink)
+        }
+
+        private var detailsPage: some View {
+            VStack(spacing: 0) {
+                ShelfPanelHeader(title: title, leadingIcon: "left", leadingTitle: backLabel,
+                                 back: back, actionTitle: "完成", action: close)
+                List {
+                    switch page {
+                    case .directory, .issues: directoryContents
+                    case .file: fileContents
+                    case .existing: existingContents
                     }
-                case .file:
-                    Section("原文件信息") {
-                        Text(fileLabel)
-                        Text(formattedBytes)
-                        Text(source.format.name)
-                    }
-                    if let preview {
-                        if !preview.excerpt.isEmpty {
-                            Section("正文预览") { Text(preview.excerpt).textSelection(.enabled) }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+        }
+
+        private var title: String {
+            switch page {
+            case .directory, .issues: "目录预览"
+            case .file: "原文件信息"
+            case .existing: "版本信息"
+            }
+        }
+
+        private var backLabel: String {
+            if page == .file, returnsFromDirectory { return "返回目录预览" }
+            if page == .directory, returnsFromFile { return "返回原文件信息" }
+            return "返回导入预览"
+        }
+
+        private func back() {
+            if page == .file, returnsFromDirectory {
+                returnsFromDirectory = false
+                page = .directory
+            } else if page == .directory, returnsFromFile {
+                returnsFromFile = false
+                page = .file
+            } else {
+                close()
+            }
+        }
+
+        @ViewBuilder private var directoryContents: some View {
+            if let preview {
+                let document = preview.item.document
+                Section {
+                    Text(preview.report?.summary(for: rule) ?? "共 \(document.chapters.count) 章")
+                        .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                        .accessibilityIdentifier("import.directory.summary")
+                    if let report = preview.report, report.reviewCount > 0 {
+                        detailLink("查看识别问题", subtitle: "\(report.reviewCount) 处待核对",
+                                   id: "import.directory.issues") { page = .issues }
+                    } else if let report = preview.report {
+                        ForEach(Array(report.warnings.enumerated()), id: \.offset) { _, explanation in
+                            Text(explanation).font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
                         }
-                        ChapterPreview(chapters: preview.item.document.chapters, report: preview.report, rule: options.rule)
                     }
-                case .existing:
-                    if let sameTitle {
-                        Section("书架中的版本") {
-                            Text(sameTitle.title)
-                            Text(sameTitle.format.name)
-                            if let oldChapterCount { Text("\(oldChapterCount) 章") }
-                            Text(sameTitle.folioShelfStatus)
-                            Text("\(sameTitle.marks.count) 条阅读记录")
+                    if !preview.excerpt.isEmpty, !returnsFromFile {
+                        detailLink("查看正文预览", id: "import.directory.manuscript") {
+                            returnsFromDirectory = true
+                            page = .file
+                        }
+                    }
+                }
+                Section {
+                    ForEach(document.chapters) { chapter in
+                        Text(chapter.displayTitle)
+                            .font(.folio(15)).padding(.vertical, 6)
+                            .accessibilityIdentifier("import.directory.chapter.\(chapter.id)")
+                    }
+                } header: { detailTitle("完整目录") }
+            }
+        }
+
+        @ViewBuilder private var fileContents: some View {
+            Section {
+                Text(filename).font(.folio(17, .medium))
+                Text("\(format)   ·   \(formattedBytes)").font(.folio(14))
+                    .foregroundStyle(FolioColors.secondaryInk)
+            }
+            if let preview {
+                if !preview.excerpt.isEmpty {
+                    Section {
+                        Text(preview.excerpt).font(.folioSerif(16)).lineSpacing(6).textSelection(.enabled)
+                    } header: { detailTitle("正文预览") }
+                }
+                if !returnsFromDirectory {
+                    Section {
+                        detailLink("查看完整目录", id: "import.file.directory") {
+                            returnsFromFile = true
+                            page = .directory
                         }
                     }
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(FolioColors.paper)
-            .folioPanelTitle(page == .directory ? "目录预览" : "版本信息")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { details = nil } }
+        }
+
+        @ViewBuilder private var existingContents: some View {
+            if let existing {
+                Section {
+                    Text(existing.title).font(.folioSerif(20, .bold))
+                    Text(existing.format.name).font(.folio(15))
+                    if let existingChapterCount { Text("\(existingChapterCount) 章").font(.folio(15)) }
+                    Text(existing.folioShelfStatus).font(.folio(15))
+                    Text("\(existing.marks.count) 条阅读记录").font(.folio(15))
+                } header: { detailTitle("书架中的版本") }
             }
+        }
+
+        private func detailTitle(_ title: String) -> some View {
+            Text(title).font(.folio(14, .medium)).foregroundStyle(FolioColors.accent)
+                .accessibilityAddTraits(.isHeader).textCase(nil)
+        }
+
+        private func detailLink(_ title: String, subtitle: String? = nil, id: String,
+                                action: @escaping () -> Void) -> some View {
+            Button(action: action) {
+                HStack(spacing: 10) {
+                    Text(title).font(.folio(15, .medium))
+                    Spacer(minLength: 4)
+                    if let subtitle {
+                        Text(subtitle).font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                    }
+                    ShelfBookChevron(size: 20)
+                }
+                .frame(minHeight: FolioDesign.tapTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(id)
         }
     }
 }

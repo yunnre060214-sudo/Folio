@@ -12,6 +12,10 @@ enum ChapterRule: String, CaseIterable, Identifiable, Sendable {
 struct ChapterScan: Sendable {
     let chapters: [Chapter]
     let report: ChapterReport
+
+    func chapter(for example: ChapterReport.Example) -> Chapter? {
+        chapters.first { $0.start == example.chapterStart }
+    }
 }
 
 struct TextImportPreview: Sendable {
@@ -21,14 +25,40 @@ struct TextImportPreview: Sendable {
 }
 
 struct ChapterReport: Sendable {
+    enum Issue: Hashable, Sendable {
+        case unrecognized, longBody, contents, weakNumbering, emptyBody, duplicate, numbering
+    }
+
+    struct Warning: Identifiable, Sendable {
+        let id: Issue
+        let message: String
+    }
+
+    /// Immutable reference to the precise occurrence in canonical UTF-16 coordinates.
+    /// Display labels may repeat or change; an issue is identified by kind and source offset.
+    struct Example: Identifiable, Sendable {
+        struct ID: Hashable, Sendable {
+            let issue: Issue
+            let chapterStart: Int
+        }
+
+        let id: ID
+        let label: String
+        let explanation: String
+        var issue: Issue { id.issue }
+        var chapterStart: Int { id.chapterStart }
+    }
+
     private(set) var recognized = 0
     var emptyHeadings = 0
     var contentsEntries = 0
     var weakEntries = 0
     var longBlocks = 0
     var noHeadingsInLongText = false
-    var needsReview: Bool { emptyHeadings > 0 || duplicateCount > 0 || numberingCount > 0 || longBlocks > 0 || noHeadingsInLongText }
-    private(set) var examples: [String] = []
+    var reviewCount: Int { emptyHeadings + duplicateCount + numberingCount + longBlocks + (noHeadingsInLongText ? 1 : 0) }
+    var needsReview: Bool { reviewCount > 0 }
+    private(set) var reviewExamples: [Example] = []
+    var examples: [String] { reviewExamples.map(\.label) }
     private(set) var duplicateCount = 0
     private(set) var numberingCount = 0
 
@@ -37,20 +67,51 @@ struct ChapterReport: Sendable {
         return recognized == 0 ? "未识别到章节标题，将按正文阅读" : "识别到 \(recognized) 个标题"
     }
 
-    var warnings: [String] {
-        var result: [String] = []
-        if noHeadingsInLongText { result.append("长文本未识别到卷章；请核对正文或调整章节规则。") }
-        if longBlocks > 0 { result.append("\(longBlocks) 段正文异常长，可能有漏识别的章名；长章本身也属正常。") }
-        if contentsEntries > 0 { result.append("\(contentsEntries) 行疑似前置目录或带页码的目录条目，已保留在原文，不重复建章。") }
-        if weakEntries > 0 { result.append("\(weakEntries) 个列表式编号缺少连续章节依据，已保留在正文。") }
-        if emptyHeadings > 0 { result.append("\(emptyHeadings) 个无独立正文的标题已留在正文中") }
-        if duplicateCount > 0 { result.append("\(duplicateCount) 个标题或编号重复") }
-        if numberingCount > 0 { result.append("\(numberingCount) 处编号不连续或倒序") }
+    var warnings: [String] { reviewWarnings.map(\.message) }
+
+    var reviewWarnings: [Warning] {
+        var result: [Warning] = []
+        if noHeadingsInLongText {
+            result.append(Warning(id: .unrecognized, message: "长文本未识别到卷章；请核对正文或调整章节规则。"))
+        }
+        if longBlocks > 0 {
+            result.append(Warning(id: .longBody, message: "\(longBlocks) 段正文异常长，可能有漏识别的章名；长章本身也属正常。"))
+        }
+        if contentsEntries > 0 {
+            result.append(Warning(id: .contents, message: "\(contentsEntries) 行疑似前置目录或带页码的目录条目，已保留在原文，不重复建章。"))
+        }
+        if weakEntries > 0 {
+            result.append(Warning(id: .weakNumbering, message: "\(weakEntries) 个列表式编号缺少连续章节依据，已保留在正文。"))
+        }
+        if emptyHeadings > 0 {
+            result.append(Warning(id: .emptyBody, message: "\(emptyHeadings) 个无独立正文的标题已留在正文中"))
+        }
+        if duplicateCount > 0 {
+            result.append(Warning(id: .duplicate, message: "\(duplicateCount) 个标题或编号重复"))
+        }
+        if numberingCount > 0 {
+            result.append(Warning(id: .numbering, message: "\(numberingCount) 处编号不连续或倒序"))
+        }
         return result
+    }
+
+    func count(for issue: Issue) -> Int {
+        switch issue {
+        case .unrecognized: return noHeadingsInLongText ? 1 : 0
+        case .longBody: return longBlocks
+        case .contents: return contentsEntries
+        case .weakNumbering: return weakEntries
+        case .emptyBody: return emptyHeadings
+        case .duplicate: return duplicateCount
+        case .numbering: return numberingCount
+        }
     }
 
     mutating func inspect(_ chapters: [Chapter]) {
         recognized = chapters.count
+        duplicateCount = 0
+        numberingCount = 0
+        reviewExamples.removeAll(keepingCapacity: true)
         var seenTitles: Set<String> = []
         var seenNumbers: Set<Int> = []
         var previous: Int?
@@ -65,22 +126,31 @@ struct ChapterReport: Sendable {
             let title = label.filter { !$0.isWhitespace }.lowercased()
             let repeatedTitle = !seenTitles.insert(title).inserted
             guard let number = Self.ordinal(chapter.number) else {
-                if repeatedTitle { recordDuplicate(chapter.displayTitle) }
+                if repeatedTitle { recordDuplicate(chapter) }
                 continue
             }
             let repeatedNumber = !seenNumbers.insert(number).inserted
-            if repeatedTitle || repeatedNumber { recordDuplicate(chapter.displayTitle) }
+            if repeatedTitle || repeatedNumber { recordDuplicate(chapter) }
             if let previous, number != previous, number != previous + 1 {
                 numberingCount += 1
-                if examples.count < 6 { examples.append("编号 \(previous) → \(number) · \(chapter.displayTitle)") }
+                record(.numbering, chapter: chapter,
+                       label: "编号 \(previous) → \(number) · \(chapter.displayTitle)",
+                       explanation: "编号 \(previous) 后直接出现编号 \(number)。")
             }
             previous = number
         }
     }
 
-    private mutating func recordDuplicate(_ title: String) {
+    private mutating func recordDuplicate(_ chapter: Chapter) {
         duplicateCount += 1
-        if examples.count < 6 { examples.append("重复 · \(title)") }
+        record(.duplicate, chapter: chapter,
+               label: "重复 · \(chapter.displayTitle)",
+               explanation: "\(chapter.number.isEmpty ? "这一章" : chapter.number)的标题或编号在本卷再次出现。")
+    }
+
+    private mutating func record(_ issue: Issue, chapter: Chapter, label: String, explanation: String) {
+        guard reviewExamples.count < 6 else { return }
+        reviewExamples.append(Example(id: .init(issue: issue, chapterStart: chapter.start), label: label, explanation: explanation))
     }
 
     static func ordinal(_ label: String) -> Int? {
@@ -123,6 +193,20 @@ struct ChapterReport: Sendable {
         }
         let number = total + section + pending
         return number <= 1_000_000 ? number : nil
+    }
+}
+
+/// Shared title validation for discrete chapter rename actions, independent of persistence.
+enum ChapterReviewTitle {
+    static func rename(_ chapter: Chapter, to candidate: String) -> Chapter? {
+        let title = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+        let parts = TextImport.heading(title) ?? ("", title)
+        var result = chapter
+        result.number = parts.0
+        result.title = parts.1
+        result.opensPage = true
+        return result
     }
 }
 

@@ -6,9 +6,10 @@ import re
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 import zlib
 
-from capture import HERE, ROOT, NAME_PREFIX, choose_states, compact_reference, export_screenshots, pixel_size, select_devices
+from capture import HERE, ROOT, NAME_PREFIX, choose_states, compact_reference, export_screenshots, pixel_size, select_devices, run_suite
 
 
 def png(width, height):
@@ -53,6 +54,19 @@ class EvidenceTests(unittest.TestCase):
         registered = json.loads((HERE / "states.json").read_text(encoding="utf-8"))
         self.assertEqual(len(names), len(set(names)))
         self.assertCountEqual(names, registered.keys())
+
+    def test_capture_failure_cannot_skip_other_appearance_or_turn_green(self):
+        phone = {"deviceTypeIdentifier": "test.iPhone", "runtime": "test.iOS", "name": "Test iPhone"}
+        with patch("capture.shutil.which", return_value="xcodegen"), \
+             patch("capture.run", return_value="test-id"), \
+             patch("capture.subprocess.run"), \
+             patch("capture.capture_on_device", side_effect=[ValueError("missing A5"), None]) as capture:
+            with self.assertRaisesRegex(ValueError, "missing A5"):
+                run_suite([phone], ["light", "dark"], self.out, {"A5": {}}, "figma", None)
+        self.assertEqual([c.args[1] for c in capture.call_args_list], ["light", "dark"])
+        report = json.loads((self.out / "index.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(report["failures"]), 1)
+        self.assertIn("light: missing A5", report["failures"][0])
 
     def test_78_design_nodes_match_unique_swift_test_routines(self):
         swift = (ROOT / "UITests" / "FolioVisualBaselineTests.swift").read_text(encoding="utf-8")

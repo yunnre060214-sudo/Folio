@@ -6,12 +6,16 @@ struct SettingsPanel: View {
     var enableFormattedReading: (() -> Void)?
     @EnvironmentObject private var library: Library
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.folioOptions) private var options
     @AppStorage("folio.pageTurnStyle") private var turnStyle = PageTurnStyle.defaultStyle
     @AppStorage("folio.pageTapZone") private var tapZone = PageTapZone.edges
     @AppStorage("folio.pageTurnHaptics") private var haptics = false
     @State private var path: [Destination] = []
     @State private var initializedReview = false
+    @State private var compactHeight = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var dense: Bool { compactHeight && !typeSize.isAccessibilitySize }
+    private var settingsRowHeight: CGFloat { dense ? 48 : 57 }
 
     private enum Destination: Hashable { case navigation, typography, release, fonts, roles }
 
@@ -44,7 +48,7 @@ struct SettingsPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 SettingsSectionHeading(title: "翻页")
-                    .padding(.top, 32)
+                    .padding(.top, dense ? 24 : 32)
                     .padding(.bottom, 9)
                     .settingsReviewAnchor("H1", "H2")
                 navigationRow("翻页动画", value: turnStyle.rawValue)
@@ -54,18 +58,18 @@ struct SettingsPanel: View {
                 Toggle("翻页触感", isOn: $haptics)
                     .font(.folio(16))
                     .tint(FolioColors.accent)
-                    .frame(minHeight: 57)
+                    .frame(minHeight: settingsRowHeight)
                 FolioDivider()
 
                 SettingsSectionHeading(title: "阅读背景", value: "应用于所有书籍")
-                    .padding(.top, 32)
-                    .padding(.bottom, 22)
+                    .padding(.top, dense ? 24 : 32)
+                    .padding(.bottom, dense ? 16 : 22)
                 ReadingPaperPicker(selection: Binding(get: { library.appearance.reading },
                                                        set: library.setReadingAppearance))
-                    .padding(.bottom, 38)
+                    .padding(.bottom, dense ? 26 : 38)
 
                 SettingsSectionHeading(title: "界面外观")
-                    .padding(.bottom, 20)
+                    .padding(.bottom, dense ? 12 : 20)
                 SettingsSegments(values: AppearanceSettings.Interface.allCases,
                                  selection: Binding(get: { library.appearance.interface },
                                                     set: library.setInterfaceAppearance), label: \.title) {
@@ -73,44 +77,47 @@ struct SettingsPanel: View {
                 }
                 Text("选择固定纸色后，切换外观会保留该纸色。")
                     .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
-                    .padding(.top, 18)
+                    .padding(.top, dense ? 14 : 18)
 
                 if !fromReader {
-                    Color.clear.frame(height: 39).accessibilityHidden(true)
+                    Color.clear.frame(height: dense ? 15 : 39).accessibilityHidden(true)
                     NavigationLink(value: Destination.typography) {
                         SettingsFlatRow(title: "通用排版", value: "\(library.settings.size.formatted()) pt",
-                                        leadingIcon: "font", disclosure: true)
+                                        leadingIcon: "font", disclosure: true, height: settingsRowHeight)
                     }.accessibilityIdentifier("settings.defaultTypography")
                     FolioDivider()
                     NavigationLink(value: Destination.release) {
                         SettingsFlatRow(title: "版本与更新",
                                         value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-                                        leadingIcon: "info", disclosure: true)
+                                        leadingIcon: "info", disclosure: true, height: settingsRowHeight)
                     }.accessibilityIdentifier("settings.release")
                     FolioDivider()
                 }
                 if let enableFormattedReading {
                     SettingsSectionHeading(title: "阅读方式").padding(.top, 26)
                     Button(action: enableFormattedReading) {
-                        SettingsFlatRow(title: "显示 Markdown 排版", leadingIcon: "doc.richtext", disclosure: true)
+                        SettingsFlatRow(title: "显示 Markdown 排版", leadingIcon: "doc.richtext", disclosure: true, height: settingsRowHeight)
                     }
                     FolioDivider()
                 }
             }
             .buttonStyle(.plain)
             .padding(.horizontal, FolioDesign.inset)
-            .padding(.bottom, 20)
+            .padding(.bottom, dense ? 12 : 20)
         }
         .foregroundStyle(FolioColors.ink)
         .background(FolioColors.paper)
         .settingsPageHeader(fromReader ? "阅读偏好" : "阅读设置", back: false, close: { dismiss() }) {
             FolioPaperTopAction(title: "完成") { dismiss() }
         }
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.height < 690
+        } action: { compactHeight = $0 }
     }
 
     private func navigationRow(_ title: String, value: String) -> some View {
         NavigationLink(value: Destination.navigation) {
-            SettingsFlatRow(title: title, value: value, disclosure: true)
+            SettingsFlatRow(title: title, value: value, disclosure: true, height: settingsRowHeight)
         }
         .accessibilityLabel(title)
         .accessibilityValue(value)
@@ -119,16 +126,13 @@ struct SettingsPanel: View {
     private func prepareReview() async {
         guard let board = FolioQA.board, !initializedReview else { return }
         initializedReview = true
-        if ["H1", "H2", "J4"].contains(board) { haptics = true }
+        if ["H1", "H2"].contains(board) { haptics = true }
         switch board {
         case "H3": path = [.navigation]
-        case "H4": path = [.typography]
+        case "H4", "J4": path = [.typography]
         case "H5": path = [.release]
         case "G5", "G6", "J5", "K5": path = [.fonts]
         case "L2": path = [.roles]
-        case "J4":
-            await Task.yield()
-            SettingsResetConfirmation.present(using: options, bookOnly: false) { library.set(ReadingSettings.factory) }
         default: break
         }
     }

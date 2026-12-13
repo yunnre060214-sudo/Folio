@@ -1,51 +1,5 @@
 import SwiftUI
 
-struct ChapterRuleOptions: View {
-    @Binding var rule: ChapterRule
-    @Binding var pattern: String
-
-    var body: some View {
-        SettingsChoice(title: "章节规则", values: ChapterRule.allCases, selection: $rule, label: \.rawValue)
-        if rule == .custom {
-            TextField("章节正则", text: $pattern, axis: .vertical)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("chapter.pattern")
-            Text("逐行完整匹配。例如 ^幕 [0-9]+ .+$").font(.footnote)
-        }
-    }
-}
-
-struct ChapterPreview: View {
-    let chapters: [Chapter]
-    let report: ChapterReport?
-    let rule: ChapterRule
-
-    var body: some View {
-        Section("目录预览") {
-            if let report {
-                Text(report.summary(for: rule)).font(.footnote)
-                ForEach(report.warnings, id: \.self) { Text($0).font(.footnote) }
-                if !report.examples.isEmpty {
-                    NavigationLink("查看编号与重复项") {
-                        List(report.examples.indices, id: \.self) { Text(report.examples[$0]) }
-                            .listStyle(.plain)
-                            .folioPanelTitle("识别问题")
-                    }
-                }
-            }
-            ForEach(chapters.prefix(4)) { Text($0.displayTitle) }
-            if chapters.count > 4 {
-                NavigationLink("查看完整目录 · \(chapters.count) 项") {
-                    List(chapters) { Text($0.displayTitle) }
-                        .listStyle(.plain)
-                        .folioPanelTitle("目录预览")
-                }
-            }
-        }
-    }
-}
-
 struct ChapterRescanPanel: View {
     let text: String
     let save: ([Chapter]) throws -> Void
@@ -66,14 +20,17 @@ struct ChapterRescanPanel: View {
     }
 
     var body: some View {
-        Group {
+        // A concrete parent owns the scan task. Switching between preview and
+        // diagnostics must not start another scan and erase unsaved renames.
+        VStack(spacing: 0) {
             if let subpage, let scan {
                 ChapterReviewDetails(scan: scan, source: text as NSString, showingIssues: subpage == .issues,
-                                     goBack: { self.subpage = nil })
+                                     goBack: { self.subpage = nil }, rename: renamePreviewChapter)
             } else { mainContent }
         }
         .task(id: options) {
             let request = options
+            guard ready != request else { return }
             await rescan(request)
         }
     }
@@ -103,6 +60,7 @@ struct ChapterRescanPanel: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .padding(.vertical, -4)
                     FolioDivider()
                     if options.rule == .custom {
                         VStack(alignment: .leading, spacing: 10) {
@@ -198,7 +156,7 @@ struct ChapterRescanPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-        .padding(.bottom, 10)
+        .padding(.bottom, 4)
     }
 
     private func resultSection(_ scan: ChapterScan) -> some View {
@@ -208,7 +166,7 @@ struct ChapterRescanPanel: View {
                 Text("\(scan.chapters.count) 章").font(.folioSerif(30, .semibold))
                 Spacer()
                 if scan.report.needsReview {
-                    Button("\(issueCount(scan.report)) 处待核对") { subpage = .issues }
+                    Button("\(scan.report.reviewCount) 处待核对") { subpage = .issues }
                         .font(.folio(14, .medium)).foregroundStyle(FolioColors.warning)
                         .frame(minHeight: 44).buttonStyle(.plain)
                 }
@@ -230,7 +188,9 @@ struct ChapterRescanPanel: View {
                 }
             }
             .padding(.bottom, 8)
-            ForEach(scan.chapters.prefix(4)) { chapter in
+            // The overview samples actual chapters; the complete directory still includes volume dividers.
+            let sample = Array(scan.chapters.lazy.filter { !TextImport.isVolume($0.number) }.prefix(4))
+            ForEach(sample.isEmpty ? Array(scan.chapters.prefix(4)) : sample) { chapter in
                 Text(chapter.displayTitle).font(.folio(15))
                     .frame(maxWidth: .infinity, minHeight: 51, alignment: .leading)
                 FolioDivider()
@@ -247,6 +207,19 @@ struct ChapterRescanPanel: View {
         optionsMenu(title: "章节规则", cancelTitle: "完成", choices: ChapterRule.folioChoices(selection: $options.rule))
     }
 
+    private func renamePreviewChapter(at start: Int, title: String) -> Bool {
+        guard ready == options, let scan,
+              let index = scan.chapters.firstIndex(where: { $0.start == start }),
+              let updated = ChapterReviewTitle.rename(scan.chapters[index], to: title) else { return false }
+        var chapters = scan.chapters
+        chapters[index] = updated
+        var report = scan.report
+        // The engine's first diagnostic pass runs before synthetic introductions/continuations are appended.
+        report.inspect(chapters.filter(\.opensPage))
+        self.scan = ChapterScan(chapters: chapters, report: report)
+        return true
+    }
+
     private func commit() {
         guard ready == options, let scan else { return }
         do { try save(scan.chapters); dismiss() }
@@ -254,68 +227,92 @@ struct ChapterRescanPanel: View {
     }
 }
 
-private func issueCount(_ report: ChapterReport) -> Int {
-    report.emptyHeadings + report.numberingCount + report.duplicateCount + report.longBlocks + (report.noHeadingsInLongText ? 1 : 0)
-}
-
-private struct ChapterReviewDetails: View {
+struct ChapterReviewDetails: View {
     let scan: ChapterScan
     let source: NSString
     let showingIssues: Bool
     let goBack: () -> Void
+    private let rename: ((Int, String) -> Bool)?
     @State private var checking: Chapter?
+    @State private var draftTitle = ""
+
+    init(scan: ChapterScan, source: NSString, showingIssues: Bool,
+         goBack: @escaping () -> Void, rename: ((Int, String) -> Bool)? = nil) {
+        self.scan = scan
+        self.source = source
+        self.showingIssues = showingIssues
+        self.goBack = goBack
+        self.rename = rename
+    }
+
+    private var orderedWarnings: [ChapterReport.Warning] {
+        scan.report.reviewWarnings.enumerated().sorted { left, right in
+            let preceding = scan.report.reviewExamples.first { $0.issue == left.element.id }?.chapterStart ?? Int.max
+            let following = scan.report.reviewExamples.first { $0.issue == right.element.id }?.chapterStart ?? Int.max
+            return preceding == following ? left.offset < right.offset : preceding < following
+        }.map(\.element)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             FolioPaperTopBar(title: showingIssues ? "识别问题" : "目录预览", back: true, close: goBack) {
                 FolioPaperTopAction(title: "完成", action: goBack)
+                    .accessibilityIdentifier("chapter.issue.done")
             }
             if showingIssues {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text("\(issueCount(scan.report)) 处待核对").font(.folioSerif(28, .semibold))
+                        Text(scan.report.needsReview ? "\(scan.report.reviewCount) 处待核对"
+                             : (scan.report.reviewWarnings.isEmpty ? "暂无待核对项" : "识别提示"))
+                            .font(.folioSerif(28, .black))
                             .accessibilityAddTraits(.isHeader)
-                            .directoryReview(FolioQA.isBoard("E3"), "E3")
-                        Text("这些标题保留在目录中，你可以核对后再修改。")
+                            .directoryReview(FolioQA.isBoard("E3") && scan.report.needsReview, "E3")
+                        Text(scan.report.needsReview ? "可回看原文，再核对目录中的标题。"
+                             : (scan.report.reviewWarnings.isEmpty ? "当前目录没有需要核对的问题。"
+                                : "以下内容按原样保留在正文里，无需额外修改。"))
                             .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
-                        ForEach(Array(scan.report.warnings.enumerated()), id: \.offset) { _, warning in
-                            VStack(alignment: .leading, spacing: 12) {
+                        ForEach(orderedWarnings) { warning in
+                            let examples = scan.report.reviewExamples.filter { $0.issue == warning.id }
+                            VStack(alignment: .leading, spacing: 14) {
                                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                                     FolioSymbol("warning", size: 22).foregroundStyle(FolioColors.warning)
                                         .accessibilityHidden(true)
-                                    Text(issueTitle(warning)).font(.folio(16, .semibold))
+                                    Text(issueTitle(warning.id)).font(.folio(17, .medium))
                                 }
-                                Text(warning).font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
-                                ForEach(scan.report.examples.filter {
-                                    ($0.hasPrefix("编号") && warning.contains("编号不连续"))
-                                        || ($0.hasPrefix("重复") && warning.contains("重复"))
-                                }, id: \.self) { example in
-                                    if let chapter = exampleChapter(example) {
-                                        Text(example).font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                                if examples.count != 1 || scan.report.count(for: warning.id) != 1 {
+                                    Text(warning.message).font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                                }
+                                ForEach(examples) { example in
+                                    if let chapter = scan.chapter(for: example) {
+                                        Text(example.explanation).font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
                                         Button {
+                                            draftTitle = chapter.displayTitle
                                             checking = chapter
                                         } label: {
                                             HStack {
-                                                Text(chapter.displayTitle).font(.folio(15, .medium))
+                                                Text(chapter.displayTitle).font(.folio(16))
                                                 Spacer()
-                                                Text("核对").font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                                                Text("核对").font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
                                                 FolioSymbol("right", size: 20)
-                                                    .foregroundStyle(FolioColors.secondaryInk).accessibilityHidden(true)
+                                                    .foregroundStyle(FolioColors.secondaryInk)
                                             }
                                             .frame(minHeight: 48).contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
+                                        .padding(.top, 14)
+                                        .accessibilityIdentifier("chapter.issue.\(example.issue).\(example.chapterStart)")
                                     } else {
-                                        Text(example).font(.folio(15)).padding(.vertical, 8)
+                                        Text(example.label).font(.folio(15)).padding(.vertical, 8)
                                     }
                                 }
                                 FolioDivider()
                             }
-                            .padding(.top, 20)
+                            .padding(.top, 39)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(FolioDesign.inset)
+                    .padding(.horizontal, FolioDesign.inset)
+                    .padding(.top, 14).padding(.bottom, FolioDesign.inset)
                 }
                 Button("返回目录预览", action: goBack)
                     .buttonStyle(FolioPrimaryButtonStyle()).padding(.horizontal, FolioDesign.inset).padding(.vertical, 10)
@@ -332,12 +329,31 @@ private struct ChapterReviewDetails: View {
         .foregroundStyle(FolioColors.ink)
         .sheet(item: $checking) { chapter in
             VStack(spacing: 0) {
-                FolioPaperTopBar(title: "核对章节", close: { checking = nil }) { EmptyView() }
+                FolioPaperTopBar(title: "核对章节", closeIdentifier: "chapter.issue.excerpt.close", close: { checking = nil }) { EmptyView() }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         Text(chapter.displayTitle).font(.folioSerif(20, .semibold)).accessibilityAddTraits(.isHeader)
                         Text(chapterExcerpt(chapter)).font(.folioSerif(17))
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            .accessibilityIdentifier("chapter.issue.excerpt")
+                        if let rename {
+                            FolioDivider()
+                            Text("章节标题").font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                            TextField("章节标题", text: $draftTitle)
+                                .submitLabel(.done)
+                                .onSubmit { stage(chapter, action: rename) }
+                                .font(.folio(16))
+                                .padding(14)
+                                .background(FolioColors.paper, in: RoundedRectangle(cornerRadius: 12))
+                                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(FolioColors.rule) }
+                                .accessibilityIdentifier("chapter.review.title")
+                            Text("只修改目录预览。选择「应用新目录」后，才会更新原书目录。")
+                                .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                            Button("暂存修改") { stage(chapter, action: rename) }
+                            .buttonStyle(FolioPrimaryButtonStyle())
+                            .disabled(!canStage(chapter))
+                            .accessibilityIdentifier("chapter.review.stage")
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(FolioDesign.inset)
@@ -351,20 +367,26 @@ private struct ChapterReviewDetails: View {
         }
     }
 
-    private func issueTitle(_ warning: String) -> String {
-        if warning.contains("编号不连续") { return "编号不连续" }
-        if warning.contains("编号重复") { return "标题重复" }
-        if warning.contains("异常长") { return "正文异常长" }
-        if warning.contains("未识别") { return "未识别到标题" }
-        if warning.contains("前置目录") { return "疑似前置目录" }
-        if warning.contains("列表式编号") { return "编号缺少章节依据" }
-        return "无独立正文的标题"
+    private func canStage(_ chapter: Chapter) -> Bool {
+        ChapterReviewTitle.rename(chapter, to: draftTitle) != nil &&
+            draftTitle.trimmingCharacters(in: .whitespacesAndNewlines) != chapter.displayTitle
     }
 
-    private func exampleChapter(_ diagnostic: String) -> Chapter? {
-        guard let separator = diagnostic.range(of: " · ") else { return nil }
-        let title = diagnostic[separator.upperBound...]
-        return scan.chapters.first { $0.displayTitle == title }
+    private func stage(_ chapter: Chapter, action: (Int, String) -> Bool) {
+        guard canStage(chapter), action(chapter.start, draftTitle) else { return }
+        checking = nil
+    }
+
+    private func issueTitle(_ issue: ChapterReport.Issue) -> String {
+        switch issue {
+        case .numbering: return "编号不连续"
+        case .duplicate: return "标题重复"
+        case .longBody: return "正文异常长"
+        case .unrecognized: return "未识别到标题"
+        case .contents: return "疑似前置目录"
+        case .weakNumbering: return "编号缺少章节依据"
+        case .emptyBody: return "无独立正文的标题"
+        }
     }
 
     private func chapterExcerpt(_ chapter: Chapter) -> String {

@@ -79,6 +79,93 @@ class ContractTests(unittest.TestCase):
             upgrade.copy_into_empty_library(standard, observed, self.root)
         self.assertEqual(upgrade.read_inventory(standard, paths), fixture)
 
+    def make_seeded_container(self):
+        device = self.root / "A0300000-0000-4000-8000-000000000003"
+        data = device / "data" / "Containers" / "Data" / "Application" / "A0300000-0000-4000-8000-000000000004"
+        data.mkdir(parents=True)
+        fixture = self.old_fixture()
+        upgrade.copy_into_empty_library(data / "Library" / "Application Support" / "Folio", fixture, data)
+        token = upgrade.create_continuity_marker(data, device)
+        return device, data, fixture, token
+
+    def test_continuity_accepts_new_uuid_without_replaying_marker_or_data(self):
+        device, data, fixture, token = self.make_seeded_container()
+        self.assertEqual(len(token), 32)
+        initial = upgrade.verify_continuity(data, device, fixture, token, "initial path")
+        self.assertTrue(initial["marker_verified"])
+        self.assertEqual(initial["validated_file_count"], 5)
+        marker = upgrade.application_support(data, device) / upgrade.CONTINUITY_MARKER
+        self.assertEqual(marker.read_bytes(), token)
+        self.assertNotIn(upgrade.CONTINUITY_MARKER, fixture)
+        # Marker creation is a single exclusive write before installation.
+        with self.assertRaises(FileExistsError):
+            upgrade.create_continuity_marker(data, device)
+        moved = data.rename(data.with_name("A0300000-0000-4000-8000-000000000005"))
+        self.assertNotEqual(data, moved)
+        self.assertFalse(data.exists())
+        for stage in ("after install, before launch", "after candidate cold launch 1", "after candidate cold launch 2"):
+            checkpoint = upgrade.verify_continuity(moved, device, fixture, token, stage)
+            self.assertEqual(checkpoint, {"stage": stage, "marker_verified": True, "validated_file_count": 5})
+        self.assertEqual((upgrade.application_support(moved, device) / upgrade.CONTINUITY_MARKER).read_bytes(), token)
+
+    def test_missing_or_tampered_continuity_marker_fails_with_intact_data(self):
+        device, data, fixture, token = self.make_seeded_container()
+        marker = upgrade.application_support(data, device) / upgrade.CONTINUITY_MARKER
+        marker.unlink()
+        with self.assertRaisesRegex(ValueError, "missing or invalid continuity marker"):
+            upgrade.verify_continuity(data, device, fixture, token, "after install")
+        marker.write_bytes(bytes([token[0] ^ 0xFF]) + token[1:])
+        with self.assertRaisesRegex(ValueError, "continuity marker changed"):
+            upgrade.verify_continuity(data, device, fixture, token, "after install")
+        marker.write_bytes(token + b"extra")
+        with self.assertRaisesRegex(ValueError, "continuity marker changed"):
+            upgrade.verify_continuity(data, device, fixture, token, "after install")
+
+    def test_continuity_rejects_data_loss_despite_correct_marker(self):
+        device, data, fixture, token = self.make_seeded_container()
+        library = upgrade.application_support(data, device) / "Folio"
+        (library / self.document).unlink()
+        with self.assertRaisesRegex(ValueError, "Missing one or more"):
+            upgrade.verify_continuity(data, device, fixture, token, "after install")
+        (library / self.document).write_bytes(b"altered body")
+        with self.assertRaisesRegex(ValueError, "changed seeded file"):
+            upgrade.verify_continuity(data, device, fixture, token, "after install")
+
+    def test_continuity_rejects_same_bytes_outside_the_selected_private_device(self):
+        device, data, fixture, token = self.make_seeded_container()
+        other = self.root / "unrelated-device"
+        moved = data.rename(other)
+        with self.assertRaisesRegex(ValueError, "escaped"):
+            upgrade.verify_continuity(moved, device, fixture, token, "after install")
+        data.symlink_to(moved, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "escaped"):
+            upgrade.verify_continuity(data, device, fixture, token, "after install")
+
+    def test_continuity_refuses_symlinked_marker_support_or_library(self):
+        device, data, fixture, token = self.make_seeded_container()
+        support = upgrade.application_support(data, device)
+        marker = support / upgrade.CONTINUITY_MARKER
+        outside = self.root / "matching-external-marker"
+        outside.write_bytes(token)
+        marker.unlink()
+        marker.symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "missing or invalid continuity marker"):
+            upgrade.verify_continuity(data, device, fixture, token, "after install")
+        marker.unlink()
+        marker.write_bytes(token)
+
+        library = support / "Folio"
+        external_library = library.rename(self.root / "external-library")
+        library.symlink_to(external_library, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "Missing app library"):
+            upgrade.verify_continuity(data, device, fixture, token, "after install")
+        library.unlink()
+        external_library.rename(library)
+        outside_support = support.rename(self.root / "external-support")
+        support.symlink_to(outside_support, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "Invalid simulator Application Support"):
+            upgrade.verify_continuity(data, device, fixture, token, "after install")
+
     def test_wrong_font_or_edited_file_is_rejected(self):
         fixture = self.old_fixture()
         standard = self.root / "Folio"

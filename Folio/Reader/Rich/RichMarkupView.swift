@@ -66,7 +66,18 @@ struct RichMarkupView: UIViewRepresentable {
             ready = false; sent = nil; token = UUID().uuidString
             view.loadHTMLString(html, baseURL: nil)
         }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ready = true; update(webView) }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            let bootToken = token
+            webView.callAsyncJavaScript(Self.prepareTypeface, arguments: [:], in: nil, in: .page) {
+                [weak self, weak webView] _ in
+                guard let self, let webView, self.token == bootToken, !self.ready else { return }
+                // Updates while the font is pending refreshed owner, but did not touch
+                // DOM state or any sent cache. Compose the first chapter from the latest
+                // key, position, style, annotations and selection at this moment.
+                self.ready = true
+                self.update(webView)
+            }
+        }
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             if retries == 0 { retries += 1; boot(webView) } else { owner.onEvent(.failed) }
         }
@@ -84,20 +95,18 @@ struct RichMarkupView: UIViewRepresentable {
                 if case .failure = result, let self, self.token == expected, self.ready { self.owner.onEvent(.failed) }
             }
         }
-        private static let prepareFirstReflow = """
-        window.folioLatestChapter = input.token;
-        // Load the bundled face just once before emitting page positions. If unavailable,
-        // the view stays on fallback fonts rather than reflowing underneath a stored anchor.
-        if (!window.folioFontReady) {
-            window.folioFontReady = Promise.race([
-                document.fonts.load('500 19px "Folio Reading Serif"', '阅读').then(v => v.length > 0).catch(() => false),
+        private static let prepareTypeface = """
+        // Keep first layout stable on a real bundled face or, if it cannot be
+        // loaded, on one fallback for this document; do not rerender mid-read.
+        let loaded = false;
+        try {
+            loaded = await Promise.race([
+                document.fonts.load('500 19px "Folio Reading Serif"', '阅读').then(v => v.length > 0),
                 new Promise(resolve => setTimeout(() => resolve(false), 1500))
-            ]).then(ready => {
-                document.documentElement.classList.toggle('folio-font-fallback', !ready);
-            });
-        }
-        await window.folioFontReady;
-        if (window.folioLatestChapter === input.token) window.folio.load(input);
+            ]);
+        } catch {}
+        document.documentElement.classList.toggle('folio-font-fallback', !loaded);
+        return loaded;
         """
 
         func update(_ view: WKWebView) {
@@ -111,7 +120,7 @@ struct RichMarkupView: UIViewRepresentable {
                 let args: [String:Any] = ["token":token,"text":o.source.substring(with:range),"base":k.start,
                     "prefix":k.prefix,"mixed":k.mixed,"offset":max(0,o.offset-k.start),"style":o.style,"marks":o.marks,
                     "search":(o.search as Any?) ?? NSNull()]
-                js(view, Self.prepareFirstReflow, ["input": args]); return
+                js(view, "window.folio.load(input);", ["input": args]); return
             }
             if sentStyle != o.style {
                 sentStyle = o.style

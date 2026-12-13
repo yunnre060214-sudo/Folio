@@ -83,6 +83,7 @@ final class FormattedReadingTests: XCTestCase {
         XCTAssertEqual(observed as? [String],["引用","A|B","# 原样保留 $x$","1","1"])
         withExtendedLifetime(delegate) {}
     }
+    @MainActor
     func testBundledTypefaceAllowsOnlyOneImmutableGETResource() throws {
         let allowed = try XCTUnwrap(URL(string: FolioMarkupTypeface.address))
         XCTAssertTrue(FolioMarkupTypeface.accepts(URLRequest(url: allowed)))
@@ -126,6 +127,78 @@ final class FormattedReadingTests: XCTestCase {
         """, arguments: [:], in: nil, contentWorld: .page)
         XCTAssertEqual(flags as? [Bool], [true, false, false])
         withExtendedLifetime(delegate) {}
+    }
+
+    @MainActor
+    func testColdFontDefersFirstLayoutAndUsesLatestReadingPositionAndTypography() async throws {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(FolioMarkupTypeface(), forURLScheme: FolioMarkupTypeface.scheme)
+        config.userContentController.addUserScript(WKUserScript(source: """
+        const nativeLoad = document.fonts.load.bind(document.fonts);
+        const nativeTimer = window.setTimeout.bind(window);
+        // Delay delivery but actually request the bundled typeface when released.
+        document.fonts.load = (...args) => new Promise(resolve => {
+            window.releaseColdTypeface = () => nativeLoad(...args).then(resolve).catch(() => resolve([]));
+        });
+        window.setTimeout = (fn, ms, ...args) => nativeTimer(fn, ms === 1500 ? 10000 : ms, ...args);
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 402, height: 620), configuration: config)
+        let source = ("# 停泊\n\n" + String(repeating: "最初的页面仍将安静地阅读。\n\n", count: 250)
+                      + "最后一页，成书。") as NSString
+        let target = source.range(of: "最后一页").location
+        let key = RichMarkupView.Key(book: "cold-font", start: 0, end: source.length, revision: 0, prefix: "", mixed: false)
+        var events: [(Int, NSRange)] = []
+        let firstPage = expectation(description: "First real chapter layout after the font gate")
+        func makeReader(offset: Int, size: String, command: RichMarkupView.Command? = nil) -> RichMarkupView {
+            RichMarkupView(key: key, source: source, offset: offset, style: ["size": size], marks: [],
+                           search: nil, command: command) { event in
+                if case .page(let page, _, let range) = event {
+                    events.append((page, range))
+                    if events.count == 1 { firstPage.fulfill() }
+                }
+            }
+        }
+        let bridge = RichMarkupView.Bridge(makeReader(offset: 0, size: "17px"))
+        view.configuration.userContentController.add(bridge, name: "folio")
+        view.navigationDelegate = bridge
+        defer {
+            view.navigationDelegate = nil
+            view.configuration.userContentController.removeScriptMessageHandler(forName: "folio")
+        }
+        bridge.boot(view)
+
+        var fontGateStarted = false
+        for _ in 0..<80 {
+            let state = (try? await view.callAsyncJavaScript("return typeof window.releaseColdTypeface === 'function';",
+                                                            arguments: [:], in: nil, contentWorld: .page)) as? Bool
+            if state == true { fontGateStarted = true; break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(fontGateStarted, "Test must observe an actual cold gate before it sends the update.")
+        XCTAssertTrue(events.isEmpty)
+        if !fontGateStarted { return }
+        bridge.owner = makeReader(offset: target, size: "28px", command: .init(action: "jump", number: target))
+        bridge.update(view)
+        let preLayout = try await view.callAsyncJavaScript("""
+        return [document.querySelector('#article').children.length,
+                getComputedStyle(document.querySelector('#article')).fontSize];
+        """, arguments: [:], in: nil, contentWorld: .page)
+        let before = try XCTUnwrap(preLayout as? [Any])
+        XCTAssertEqual(before.first as? Int, 0)
+        XCTAssertNotEqual(before.last as? String, "28px", "Do not send style or command to an unloaded chapter.")
+
+        _ = try await view.callAsyncJavaScript("window.releaseColdTypeface(); return true;",
+                                              arguments: [:], in: nil, contentWorld: .page)
+        await fulfillment(of: [firstPage], timeout: 15)
+        let initial = try XCTUnwrap(events.first)
+        XCTAssertGreaterThan(initial.0, 1)
+        XCTAssertLessThanOrEqual(initial.1.location, target)
+        XCTAssertGreaterThan(NSMaxRange(initial.1), target)
+        let after = try await view.callAsyncJavaScript("return getComputedStyle(document.querySelector('#article')).fontSize;",
+                                                      arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(after as? String, "28px")
     }
 
     @MainActor private final class Loaded: NSObject,WKNavigationDelegate {

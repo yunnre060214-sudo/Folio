@@ -7,7 +7,7 @@
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden}
 #viewport{position:fixed;inset:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
-article{padding:37px var(--right,22px) 28px var(--left,22px);font-family:"Folio Reading Serif",Georgia,"Songti SC",ui-serif,serif;font-size:var(--size,19px);font-weight:500;line-height:var(--line,1.75);color:var(--ink,#1b2928);background:var(--paper,#faf9f5);overflow-wrap:anywhere;letter-spacing:var(--tracking,0);min-height:100%}
+article{padding:39px var(--right,22px) 28px var(--left,22px);font-family:"Folio Reading Serif",Georgia,"Songti SC",ui-serif,serif;font-size:var(--size,19px);font-weight:500;line-height:var(--line,1.75);color:var(--ink,#1b2928);background:var(--paper,#faf9f5);overflow-wrap:anywhere;letter-spacing:var(--tracking,0);min-height:100%}
 .folio-font-fallback article{font-family:Georgia,"Songti SC",ui-serif,serif}
 .mixed p{white-space:pre-line}
 p,blockquote,ul,ol,pre,table,aside{margin:0 0 var(--para,15px)}
@@ -18,7 +18,7 @@ h3{font-size:1.14em}
 h4,h5,h6{font-size:1.04em}
 article>div>:first-child{margin-top:0}
 hr{border:0;border-top:1px solid currentColor;opacity:.25;margin:1.2em auto;width:65%}
-blockquote{border-inline-start:3px solid var(--accent,#08665b);color:var(--accent,#08665b);padding:.1em 0 .1em .8em;margin-block-end:1.94em}
+blockquote{border-inline-start:3px solid var(--accent,#08665b);color:var(--accent,#08665b);padding:.1em 0 .1em .8em;margin-block-end:2.29em}
 blockquote p:last-child,li p:last-child{margin-bottom:0}
 ul,ol{padding-inline-start:1.5em}
 li{margin:.15em 0}
@@ -38,7 +38,7 @@ th:first-child{border-start-start-radius:5px}
 th:last-child{border-start-end-radius:5px}
 img{max-width:100%;height:auto;max-height:75vh;object-fit:contain}
 .math{letter-spacing:normal;font-family:math,serif}
-.math.block{display:flex;align-items:center;justify-content:safe center;min-height:5.45em;margin:1.4em 0 1.23em;padding:.8em .6em;text-align:center;background:var(--block,color-mix(in srgb,var(--ink,#1b2928) 4%,var(--paper,#faf9f5)));border-radius:12px}
+.math.block{display:flex;align-items:center;justify-content:safe center;min-height:5.45em;margin:1.84em 0 1.23em;padding:.8em .6em;text-align:center;background:var(--block,color-mix(in srgb,var(--ink,#1b2928) 4%,var(--paper,#faf9f5)));border-radius:12px}
 .math math[display=block]{display:block;margin:0 auto;min-width:max-content;font-size:1.28em}
 .image-alt,aside{font-size:.9em;opacity:.83}
 a{color:var(--accent,#08665b);text-decoration:none;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:.9em;font-weight:500}
@@ -49,4 +49,25 @@ a[href]::before{content:"";display:inline-block;width:21px;height:21px;margin-in
 .atom-mark{background-color:var(--selection,#b9dfcf)}
 .atom-search{background-color:var(--search,#f7dfac)}
 ::selection{background:var(--selection,#b9dfcf)}
+/* Use the actual WebView height, not device names or portrait width. Save space in
+   display ornament, never by shrinking the user's body font or configured line/paragraph rhythm. */
+@media (max-height: 595px) {
+  article{padding-block:24px 22px}
+  h1,h2,h3,h4,h5,h6{margin-block-start:1.05em}
+  h1{margin-block-end:.85em}
+  blockquote{margin-block-end:1.18em}
+  .math.block{min-height:4.4em;margin-block:.85em .76em;padding-block:.56em}
+  .table-scroll{margin-block:.45em .52em}
+  td,th{padding-block:.57em}
+}
+@media (max-height: 465px) {
+  article{padding-block:18px 18px}
+  h1,h2,h3,h4,h5,h6{margin-block-start:.72em}
+  h1{margin-block-end:.64em}
+  blockquote{margin-block-end:.82em}
+  .math.block{min-height:3.65em;margin-block:.68em .58em;padding-block:.42em}
+  .table-scroll{margin-block:.28em .32em}
+  td,th{padding-block:.48em}
+}
+
 </style></head><body><main id="viewport" aria-label="排版正文"><article id="article"></article></main><script>/* FOLIO_BUNDLE */</script></body></html>

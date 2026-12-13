@@ -223,7 +223,7 @@ def run_suite(phones, appearances, out, states, suite, shard):
     source_changes = run("git", "status", "--short", capture=True).splitlines()
     out.mkdir(parents=True, exist_ok=False)
     run("xcodegen", "generate")
-    summary = []
+    summary, failures = [], []
     for phone in phones:
         model, runtime = phone["deviceTypeIdentifier"], phone["runtime"]
         key = f"{model.rsplit('.', 1)[-1]}-{runtime.rsplit('.', 1)[-1]}"
@@ -238,15 +238,23 @@ def run_suite(phones, appearances, out, states, suite, shard):
                 "--batteryState", "charged", "--batteryLevel", "100")
             for appearance in appearances:
                 run_out = out / key / appearance
-                capture_on_device(id_, appearance, run_out, ROOT / "build" / "visual-qa", metadata, states, suite)
-                summary.append(str((run_out / "index.json").relative_to(out)))
+                try:
+                    capture_on_device(id_, appearance, run_out, ROOT / "build" / "visual-qa", metadata, states, suite)
+                except (ValueError, subprocess.CalledProcessError) as error:
+                    # A bad light-mode assertion must keep the run red, but must not
+                    # hide other regressions by silently skipping the dark-mode pass.
+                    failures.append(f"{key} {appearance}: {error}")
+                if (run_out / "index.json").is_file():
+                    summary.append(str((run_out / "index.json").relative_to(out)))
         finally:
             # Only clean up the fresh simulator created by this invocation, never the selected reference device.
             subprocess.run(["xcrun", "simctl", "shutdown", id_], check=False)
             subprocess.run(["xcrun", "simctl", "delete", id_], check=False)
     write_json(out / "index.json", {"suite": suite, "shard": shard, "state_count_per_run": len(states),
                                    "states": list(states), "run_indexes": summary,
-                                   "figma_comparison": "not_performed"})
+                                   "failures": failures, "figma_comparison": "not_performed"})
+    if failures:
+        raise ValueError("Failed visual captures: " + "; ".join(failures))
 
 
 def main():

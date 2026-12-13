@@ -143,6 +143,8 @@ struct Reader: View {
     @State private var appliedReviewRoute = false
     @State private var heldReviewSelection: NSRange?
     @State private var reviewDelayedLayout: UUID?
+    @State private var reviewCrossAnchorPage: Int?
+    @State private var reviewCrossReturned = false
     #endif
     @State private var focusedBookmarks: Set<UUID>?
     @State private var markDraft: MarkDraft?
@@ -240,6 +242,7 @@ struct Reader: View {
         .task(id: currentPage?.id ?? (richTotal > 0 ? -2 : (formatted ? -3 : -1))) {
             #if DEBUG && targetEnvironment(simulator)
             applyReviewRouteIfReady()
+            completeReviewCrossIfReady()
             #endif
         }
         .task(id: bookmarkNoticeID) {
@@ -412,10 +415,7 @@ struct Reader: View {
                     } else if controls {
                         bottomBar
                     } else if let notice = bookmarkNotice {
-                        ReaderPill(text: notice.announcement, minimumWidth: 196)
-                            .accessibilityIdentifier(FolioQA.isBoard("M3") ? "review.M3" : "reader.bookmark.notice")
-                            .padding(.bottom, 58)
-                            .allowsHitTesting(false)
+                        bookmarkFeedback(notice).padding(.bottom, 58)
                     } else if waitingForReaderLayout(geometry) {
                         ReaderTransientLayoutPill().padding(.bottom, 55)
                     } else if positionBeforeJump != nil {
@@ -579,8 +579,7 @@ struct Reader: View {
                      selectEndpoint: { range in
                          guard isActive(), navigation == nil, landingPage == nil else { return }
                          pagingTouch?.selectedEndpoint = true
-                         crossPageSelection?.endpoint = pagination.sourceSelection(on: index, range: range)
-                         crossEndPage = index + 1
+                         selectCrossEndpoint(pagination.sourceSelection(on: index, range: range), pageIndex: index)
                      },
                      selectionChanged: { local, bounds in
                          guard isActive(), navigation == nil, landingPage == nil, crossPageSelection == nil,
@@ -810,10 +809,16 @@ struct Reader: View {
         crossPageSelection = CrossPageSelection(anchor: span)
     }
 
+    private func selectCrossEndpoint(_ span: NSRange, pageIndex: Int) {
+        guard crossPageSelection != nil, span.length > 0 else { return }
+        crossPageSelection?.endpoint = span
+        crossEndPage = pageIndex + 1
+    }
+
     private func selectionToolbarY(in geometry: PageGeometry) -> CGFloat {
         guard let selectionBounds else { return max(0, geometry.height * 0.28) }
         let stripHeight: CGFloat = typeSize.isAccessibilitySize ? 64 : 55
-        let above = selectionBounds.minY - stripHeight - 18
+        let above = selectionBounds.minY - stripHeight - 23
         if above > 0 { return above }
         return max(0, min(geometry.height - stripHeight, selectionBounds.maxY + 12))
     }
@@ -898,6 +903,7 @@ struct Reader: View {
             }
         }
         .padding(.horizontal, FolioDesign.inset)
+        .padding(.top, 8)
         .padding(.bottom, 12)
     }
 
@@ -961,7 +967,15 @@ struct Reader: View {
                 }
             }
         }
-        .accessibilityIdentifier(FolioQA.isBoard("F2") ? "review.F2" : FolioQA.isBoard("L5") ? "review.L5" : "reader.crossPage")
+        .accessibilityIdentifier(crossPageAccessibilityID)
+    }
+
+    private var crossPageAccessibilityID: String {
+        if FolioQA.isBoard("F2") { return "review.F2" }
+        #if DEBUG && targetEnvironment(simulator)
+        if FolioQA.isBoard("L5"), reviewCrossReturned, crossPageSelection?.endpoint != nil { return "review.L5" }
+        #endif
+        return "reader.crossPage"
     }
 
     private func crossPageDescription(_ pick: CrossPageSelection, startPage: Int, endPage: Int) -> String {
@@ -1724,6 +1738,25 @@ struct Reader: View {
         library.recordReading(book.id, position: offset)
     }
 
+    @ViewBuilder private func bookmarkFeedback(_ notice: BookmarkChange) -> some View {
+        if case .added = notice, bookmarkOnPage != nil {
+            Button {
+                bookmarkNotice = nil
+                openPageBookmarks()
+            } label: {
+                ReaderPill(text: notice.announcement, minimumWidth: 196)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(notice.announcement)
+            .accessibilityHint("打开本页书签")
+            .accessibilityIdentifier(FolioQA.isBoard("M3") ? "review.M3" : "reader.bookmark.notice")
+        } else {
+            ReaderPill(text: notice.announcement, minimumWidth: 196)
+                .accessibilityIdentifier("reader.bookmark.notice")
+                .allowsHitTesting(false)
+        }
+    }
+
     private func toggleBookmark() {
         // Reflow may bring several distinct bookmarks onto the same physical page.
         // Never remove whichever happens to be first in the inventory.
@@ -1900,9 +1933,7 @@ struct Reader: View {
                         .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
                 } else if !richMenu && richLink == nil && !richFailed {
                     if let notice = bookmarkNotice {
-                        ReaderPill(text: notice.announcement, minimumWidth: 196)
-                            .padding(.bottom, 58)
-                            .allowsHitTesting(false)
+                        bookmarkFeedback(notice).padding(.bottom, 58)
                     } else if positionBeforeJump != nil {
                         returnBar(paper: paper).padding(.bottom, 52)
                     }
@@ -1942,11 +1973,12 @@ struct Reader: View {
                 richButton("more", "排版阅读菜单") { controls = false; richMenu = true }
                     .accessibilityIdentifier("rich.menu")
             } else {
-                Button { richCommand = .init(action: "step", number: -1) } label: {
+                Button { stepRichPage(-1) } label: {
                     Text(book.progress.formatted(.percent.precision(.fractionLength(0))))
                         .font(.folioNumber(13)).frame(minWidth: 44, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                 }
+                .disabled(richTotal == 0)
                 .accessibilityLabel("上一页")
                 Spacer(minLength: 0)
                 Button { richMenu = true } label: {
@@ -1964,11 +1996,12 @@ struct Reader: View {
                 }
                 .accessibilityLabel(richTotal > 0 ? "本章第 \(richPage) 页，共 \(richTotal) 页，显示工具栏" : "正在排版")
                 .accessibilityIdentifier("rich.pages")
-                Button { richCommand = .init(action: "step", number: 1) } label: {
+                Button { stepRichPage(1) } label: {
                     FolioSymbol("right", size: 19, weight: .light)
                         .frame(width: 44, height: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
+                .disabled(richTotal == 0)
                 .accessibilityLabel("下一页")
             }
         }
@@ -1978,6 +2011,11 @@ struct Reader: View {
         .padding(.horizontal, FolioDesign.inset)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(FolioQA.isBoard("I1") && richTotal > 0 ? "review.I1" : "rich.footer")
+    }
+
+    private func stepRichPage(_ direction: Int) {
+        guard formatted, !richFailed, richTotal > 0 else { return }
+        richCommand = .init(action: "step", number: direction)
     }
 
     private var richMenuRows: some View {
@@ -2186,10 +2224,8 @@ struct Reader: View {
             }
         case "D4": open(.progress)
         case "D5":
-            let onPage = Set(bookmarksOnPage.map(\.id))
-            focusedBookmarks = onPage.isEmpty
-                ? Set(markIndex.rows.filter { $0.mark.kind == .bookmark }.prefix(2).map(\.id)) : onPage
-            compactPanel = .marks
+            // Only actual marks in this real TextKit page can substantiate D5.
+            if bookmarksOnPage.count >= 2 { openPageBookmarks() }
         case "D6": bookmarkPull = bookmarkPullThreshold
         case "F1":
             if let span = reviewQuoteRange() {
@@ -2220,15 +2256,10 @@ struct Reader: View {
             if let link = URL(string: "https://example.org") { handleRichEvent(.link(link)) }
         case "I5": handleRichEvent(.failed)
         case "L5":
-            if let span = reviewQuoteRange(), let page = currentPage {
+            if let span = reviewQuoteRange(), let page = currentPage, page.layout.pages.indices.contains(page.index + 1) {
                 beginCross(span)
-                let next = page.layout.pages.indices.contains(page.index + 1)
-                    ? page.layout.sourceRange(of: page.index + 1).location
-                    : min(NSMaxRange(span) + 50, source.length - 1)
-                if next > span.location, next < source.length {
-                    crossPageSelection?.endpoint = source.rangeOfComposedCharacterSequence(at: next)
-                    crossEndPage = page.index + 2
-                }
+                reviewCrossAnchorPage = page.id
+                turn(1)
             }
         case "M1": richType = true
         case "M3": if bookmarkOnPage == nil { toggleBookmark() }
@@ -2238,6 +2269,28 @@ struct Reader: View {
             navigation = jump
         default: break
         }
+    }
+
+    private func completeReviewCrossIfReady() {
+        guard FolioQA.isBoard("L5"), let originID = reviewCrossAnchorPage,
+              let pick = crossPageSelection, let originPageNumber = crossStartPage,
+              let page = currentPage, navigation == nil, landingPage == nil else { return }
+        if pick.endpoint != nil {
+            if page.id == originID { reviewCrossReturned = true }
+            return
+        }
+        let originChapter = document.index(containing: pick.anchor.location)
+        guard page.chapter == originChapter, page.index == originPageNumber,
+              page.id != originID else { return }
+        let actual = page.layout.sourceRange(of: page.index)
+        guard actual.length > 0, actual.location < source.length,
+              actual.location >= NSMaxRange(pick.anchor) else { return }
+        let endpoint = source.rangeOfComposedCharacterSequence(at: actual.location)
+        guard NSMaxRange(endpoint) <= NSMaxRange(actual) else { return }
+        selectCrossEndpoint(endpoint, pageIndex: page.index)
+        // Restore the real anchor page for the comparison, with the real excerpt still open.
+        turn(-1)
+        if currentPage?.id == originID { reviewCrossReturned = true }
     }
 
     private func reviewQuoteRange() -> NSRange? {

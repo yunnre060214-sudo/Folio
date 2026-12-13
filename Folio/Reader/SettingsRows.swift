@@ -194,7 +194,8 @@ struct SettingsFontSample: View {
                 .foregroundStyle(FolioColors.secondaryInk)
         }
         .multilineTextAlignment(.center)
-        .padding(.vertical, 23)
+        .padding(.top, 19)
+        .padding(.bottom, 27)
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: 130)
         .background(FolioColors.surface, in: RoundedRectangle(cornerRadius: 14))

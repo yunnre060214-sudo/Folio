@@ -139,13 +139,14 @@ struct MarksPanel: View {
         VStack(spacing: 0) {
             HStack {
                 Text("本页书签").font(.folio(18, .semibold)).accessibilityAddTraits(.isHeader)
-                    .directoryReview(FolioQA.isBoard("D5") && !items.isEmpty, "D5")
+                    .directoryReview(FolioQA.isBoard("D5") && items.count >= 2
+                                     && items.allSatisfy { $0.mark.kind == .bookmark }, "D5")
                 Spacer()
                 FolioPaperTopAction(title: "全部记录", action: showAll)
                     .padding(.trailing, -(FolioDesign.inset - 8))
             }
             .padding(.horizontal, FolioDesign.inset).padding(.top, 17)
-            rows.padding(.top, 10)
+            rows.padding(.top, 17)
             Button("查看全部记录", action: showAll)
                 .buttonStyle(FolioSecondaryButtonStyle())
                 .padding(.horizontal, FolioDesign.inset).padding(.top, 5).padding(.bottom, 15)
@@ -210,7 +211,7 @@ struct MarksPanel: View {
                         .foregroundStyle(focusedBookmarks == nil ? FolioColors.ink : FolioColors.secondaryInk)
                         .lineLimit(3)
                     if !row.mark.note.isEmpty {
-                        markExcerpt(preview(row.mark.note), serif: false)
+                        markExcerpt(preview(row.mark.note), serif: false).padding(.top, 11)
                     }
                 }
                 .padding(.top, 9)
@@ -266,7 +267,7 @@ struct MarksPanel: View {
                             .padding(.top, 19)
                         Text(row.mark.note).font(.folio(17)).textSelection(.enabled)
                             .padding(.top, 14)
-                            .frame(minHeight: 162, alignment: .topLeading)
+                            .frame(minHeight: 182, alignment: .topLeading)
                     }
                     if !row.located {
                         Text("无法核对原文，已保留摘录和笔记。")
@@ -294,7 +295,7 @@ struct MarksPanel: View {
             if row.located {
                 Button("回到原文") { jump(row.mark.offset) }
                     .buttonStyle(FolioPrimaryButtonStyle()).accessibilityIdentifier("marks.go")
-                    .padding(.horizontal, FolioDesign.inset).padding(.vertical, 10)
+                    .padding(.horizontal, FolioDesign.inset).padding(.top, 10).padding(.bottom, 15)
             }
         }
         .background(FolioColors.paper.ignoresSafeArea())
@@ -358,6 +359,11 @@ private func markExcerpt(_ text: String, serif: Bool) -> some View {
         }
 }
 
+private func quotedMarkExcerpt(_ quote: String) -> String {
+    guard !quote.hasPrefix("「"), !quote.hasPrefix("“"), !quote.hasPrefix("『") else { return quote }
+    return "「" + quote + "」"
+}
+
 private func preview(_ raw: String) -> String {
     guard !raw.isEmpty else { return "无摘录" }
     let prefix = raw.prefix(150)
@@ -393,7 +399,7 @@ struct NoteEditor: View {
                         Text(chapterTitle).font(.folio(14, .medium)).foregroundStyle(FolioColors.accent)
                     }
                     if !draft.original.quote.isEmpty {
-                        markExcerpt(preview(draft.original.quote), serif: true)
+                        markExcerpt(quotedMarkExcerpt(preview(draft.original.quote)), serif: true)
                             .padding(.top, 14).padding(.bottom, 26)
                     }
                     Text("笔记内容").font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)

@@ -88,6 +88,52 @@ let price = "$x$"
     png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO5YjRsAAAAASUVORK5CYII="
     load("![内嵌图片](data:image/png;base64,"+png+")")
     assert page.locator("img").count()==1 and page.locator("img").get_attribute("alt")=="内嵌图片"
+    # The actual SE-height WebView (not the whole phone screen) should leave
+    # room for both rows in an ordinary short section. Keep text size authored
+    # by native preferences and leave every UTF-16 offset to the existing pager.
+    short_sample = r"""# 等差数列求和
+
+> 先观察首尾两项的和。
+
+把前 **n 项** 正写、倒写，再将两行相加。每一列的和都相同。
+
+$$
+S_n = \frac{n(n+1)}{2}
+$$
+
+## 前四项
+
+| 项数 | 1 | 2 | 3 | 4 |
+| ---- | - | - | - | - |
+| 和 | 1 | 3 | 6 | 10 |
+
+[更多例题](https://example.org)
+
+"""
+    many_pages = short_sample + ("📖 后续内容仍正常编排，不能在分页边界丢掉文字。\n\n" * 130)
+    for width, height in ((320, 450), (375, 520), (402, 725)):
+        page.set_viewport_size({"width":width,"height":height})
+        page.evaluate("(input)=>folio.load(input)", {"text":many_pages,"token":str(width),
+                      "style":{"left":"22px","right":"22px","size":"19px","line":"1.783","para":"15px",
+                               "paper":"#172322","ink":"#e1e1d6"}})
+        stats=lambda:page.evaluate("events.filter(x=>x.kind==='page').at(-1)")
+        first=stats()
+        row=page.locator("tbody tr").first.bounding_box()
+        assert row and row["y"] >= 0 and row["y"]+row["height"] <= height-2, (width,height,row)
+        assert page.locator("table tr").count()==2 and page.locator("math mfrac").count()==1
+        assert first["page"]==1 and first["total"]>2
+        page.evaluate("folio.step(1)")
+        second=stats()
+        assert second["page"]==2 and first["a"] < second["a"] <= first["b"] < second["b"], (width,first,second)
+        page.evaluate("folio.step(-1)")
+        assert stats()["a"]==first["a"] and stats()["page"]==1
+        target=page.evaluate("(s)=>s.lastIndexOf('仍正常编排')",many_pages)
+        page.evaluate("(offset)=>folio.jump(offset)",target)
+        jumped=stats()
+        assert jumped["a"] <= target < jumped["b"], (width,target,jumped)
+        page.evaluate("folio.style({size:'28px'}); folio.jump(0)")
+        assert page.locator("article").evaluate("e=>getComputedStyle(e).fontSize")=="28px"
+    print("short WebView verified: all specimen table rows, scroll paging and UTF-16 jump at three widths")
     # Safe link/image fallback. No remote subresource was fetched; the only optional image URL was local data.
     assert all(url in (asset.as_uri(), local_typeface) or url.startswith("data:image/") for url in requests)
     print("offline DOM verified: blocks, tables, math, code, literals, no external requests, source selection and paging")

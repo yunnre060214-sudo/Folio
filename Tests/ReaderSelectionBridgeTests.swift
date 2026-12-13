@@ -61,6 +61,59 @@ final class ReaderSelectionBridgeTests: XCTestCase {
         XCTAssertTrue(observations.isEmpty)
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor
+    func testVisualBookmarkFixtureHasTwoGenuineMarksOnDisplayedPageAcrossPhoneSizes() async throws {
+        try await checkVisualPageFixture("D5") { book, source, layout, current in
+            let range = layout.sourceRange(of: current)
+            let onPage = book.marks.filter {
+                $0.kind == .bookmark && $0.matches(source) && NSLocationInRange($0.offset, range)
+            }
+            XCTAssertEqual(onPage.count, 2)
+            XCTAssertEqual(Set(onPage.map(\.offset)).count, 2)
+        }
+    }
+
+    @MainActor
+    func testVisualExcerptFixtureCanTurnToANonemptyRealNextPageAcrossPhoneSizes() async throws {
+        try await checkVisualPageFixture("L5") { _, source, layout, current in
+            guard layout.pages.indices.contains(current + 1) else {
+                return XCTFail("An excerpt needs a genuine next TextKit page.")
+            }
+            let actual = layout.sourceRange(of: current)
+            let next = layout.sourceRange(of: current + 1)
+            XCTAssertGreaterThan(next.length, 0)
+            XCTAssertGreaterThan(next.location, actual.location)
+            XCTAssertLessThanOrEqual(NSMaxRange(next), source.length)
+        }
+    }
+
+    @MainActor
+    private func checkVisualPageFixture(_ board: String,
+                                        check: (Book, NSString, Pagination, Int) -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try FolioReviewFixtures.make(in: root, board: board)
+        let id = FolioReviewFixtures.primaryBookID
+        let book = try XCTUnwrap(library.book(id))
+        let (content, _) = try await library.readingContent(id)
+        let document = content.document
+        let chapter = document.index(containing: book.position)
+        let dimensions: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (320, 568, 20, 0), (375, 667, 20, 0), (402, 874, 62, 34), (440, 956, 62, 34),
+        ]
+        for (width, fullHeight, top, bottom) in dimensions {
+            let geometry = PageGeometry(width: width, height: fullHeight - top - bottom, topInset: top, bottomInset: bottom,
+                                        settings: library.readingSettings(for: id), footerSpace: 55,
+                                        editorialFaces: library.editorialFaces, folioChrome: true)
+            let layout = try Pagination(chapter: document.chapters[chapter],
+                                        bodyRange: document.bodyRange(at: chapter, in: content.source),
+                                        source: content.source, geometry: geometry)
+            check(book, content.source, layout, layout.page(containing: book.position))
+        }
+    }
+    #endif
+
     @MainActor
     private func state() throws -> (Pagination, UITextView) {
         let source: NSString = "风掠过堤岸，船慢慢靠近渡口。"

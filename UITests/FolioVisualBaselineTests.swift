@@ -363,6 +363,15 @@ final class FolioVisualReviewTests: XCTestCase {
         }
         app.launch()
         if board == "C5" { driveBatchImport(app) }
+        if board == "J4" {
+            // Enter the real global typography screen and test its reset action.
+            // Do not present a confirmation from a background with no such control.
+            let reset = app.buttons["typography.reset.defaults"]
+            XCTAssertTrue(reset.waitForExistence(timeout: 15))
+            for _ in 0..<4 where !reset.isHittable { app.swipeUp() }
+            XCTAssertTrue(reset.isHittable)
+            reset.tap()
+        }
 
         if let confirmation = ["J3": "舍弃本书排版", "J4": "恢复出厂排版", "J5": "删除字体"][board] {
             // Overlay AX intentionally hides the underlying view and its board marker.
@@ -374,7 +383,18 @@ final class FolioVisualReviewTests: XCTestCase {
         }
         checkMeaningfulState(board, app)
 
-        let screenshot = XCUIScreen.main.screenshot()
+        var screenshot = XCUIScreen.main.screenshot()
+        if ["I1", "I2", "I4", "M1"].contains(board) {
+            // A WebKit page-count message and an accessibility tree can both
+            // precede the first composited frame. Never export a blank web view
+            // with just the native header/footer or a menu on top.
+            let deadline = ProcessInfo.processInfo.systemUptime + 10
+            while !hasVisibleArticle(screenshot), ProcessInfo.processInfo.systemUptime < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.20))
+                screenshot = XCUIScreen.main.screenshot()
+            }
+            XCTAssertTrue(hasVisibleArticle(screenshot), "No rendered article below the title bar for \(board).")
+        }
         let capture = XCTAttachment(data: screenshot.pngRepresentation, uniformTypeIdentifier: "public.png")
         capture.name = "folio-vqa-" + board
         capture.lifetime = .keepAlways
@@ -383,6 +403,30 @@ final class FolioVisualReviewTests: XCTestCase {
         #else
         throw XCTSkip("Design-review captures use simulator-only data and UI routing.")
         #endif
+    }
+
+    @MainActor
+    private func hasVisibleArticle(_ screenshot: XCUIScreenshot) -> Bool {
+        guard let image = screenshot.image.cgImage else { return false }
+        // The upper chapter heading is unobscured in all four states on compact
+        // and full-height phones. Analyze this region only; the attachment is the
+        // full unmodified XCUIScreen screenshot above.
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let region = CGRect(x: w * 0.05, y: h * 0.15, width: w * 0.7, height: h * 0.15)
+        guard let sample = image.cropping(to: region.integral) else { return false }
+        let width = 112, height = 52
+        var values = [UInt8](repeating: 0, count: width * height)
+        let read = values.withUnsafeMutableBytes { buffer -> Bool in
+            guard let target = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                         bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                         bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            target.interpolationQuality = .high
+            target.draw(sample, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+            return true
+        }
+        guard read, let low = values.min(), let high = values.max(), Int(high) - Int(low) >= 50 else { return false }
+        let mean = values.reduce(0) { $0 + Int($1) } / values.count
+        return values.lazy.filter { abs(Int($0) - mean) > 24 }.prefix(55).count == 55
     }
 
     @MainActor

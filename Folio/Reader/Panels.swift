@@ -16,6 +16,7 @@ struct DirectoryPanel: View {
     @Environment(\.folioOptions) private var options
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AccessibilityFocusState private var focusedChapter: Int?
+    @ScaledMetric(relativeTo: .body) private var directoryRowHeight: CGFloat = 53
     @State private var query = DirectoryReviewInput.chapterTerm
     @State private var renameIndex: Int?
     @State private var mergeIndex: Int?
@@ -86,23 +87,28 @@ struct DirectoryPanel: View {
             }
             ZStack {
                 // Keep the unfiltered list mounted with its native scroll position.
-                ScrollViewReader { proxy in
-                    directoryList(DirectoryIndices(chapters: chapters, matches: nil))
-                        .task(id: DirectoryPosition(chapter: current, revision: revision)) {
-                            guard chapters.indices.contains(current) else { return }
-                            await Task.yield()
-                            guard !Task.isCancelled else { return }
-                            var transaction = Transaction()
-                            transaction.disablesAnimations = true
-                            withTransaction(transaction) { proxy.scrollTo(chapters[current].start, anchor: UnitPoint(x: 0.5, y: 0.44)) }
-                        }
-                        .onChange(of: locateRequest) { _, _ in
-                            guard chapters.indices.contains(current) else { return }
-                            withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) {
-                                proxy.scrollTo(chapters[current].start, anchor: .center)
+                GeometryReader { viewport in
+                    ScrollViewReader { proxy in
+                        directoryList(DirectoryIndices(chapters: chapters, matches: nil))
+                            .task(id: DirectoryPosition(chapter: current, revision: revision)) {
+                                guard chapters.indices.contains(current) else { return }
+                                await Task.yield()
+                                guard !Task.isCancelled else { return }
+                                var transaction = Transaction()
+                                transaction.disablesAnimations = true
+                                let visibleRows = max(1, Int(viewport.size.height / (directoryRowHeight + 4)))
+                                let contextRows = min(4, max(0, visibleRows - 2))
+                                let firstRow = max(0, current - contextRows)
+                                withTransaction(transaction) { proxy.scrollTo(chapters[firstRow].start, anchor: .top) }
                             }
-                            focusedChapter = current
-                        }
+                            .onChange(of: locateRequest) { _, _ in
+                                guard chapters.indices.contains(current) else { return }
+                                withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) {
+                                    proxy.scrollTo(chapters[current].start, anchor: .center)
+                                }
+                                focusedChapter = current
+                            }
+                    }
                 }
                 .opacity(searching ? 0 : 1)
                 .accessibilityHidden(searching)
@@ -117,7 +123,7 @@ struct DirectoryPanel: View {
                     } else { ProgressView().accessibilityLabel("正在查找章节") }
                 }
             }
-            .padding(.top, searching && filtered.isEmpty ? 0 : 6)
+            .padding(.top, searching ? (filtered.isEmpty ? 0 : 6) : 16)
         }
         .background(FolioColors.paper.ignoresSafeArea())
         .foregroundStyle(FolioColors.ink)
@@ -229,14 +235,11 @@ struct DirectoryPanel: View {
     }
 
     private func applyRename() {
-        let name = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let index = renameIndex, chapters.indices.contains(index), !name.isEmpty else { return }
+        guard let index = renameIndex, chapters.indices.contains(index),
+              let revised = ChapterReviewTitle.rename(chapters[index], to: chapterTitle) else { return }
         renameIndex = nil
         var updated = chapters
-        let parts = TextImport.heading(name) ?? ("", name)
-        updated[index].number = parts.0
-        updated[index].title = parts.1
-        updated[index].opensPage = true
+        updated[index] = revised
         persist(updated)
     }
 
@@ -284,7 +287,7 @@ struct DirectoryPanel: View {
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, editable && !selected && !read && !partial ? 0 : 12)
-                .frame(maxWidth: .infinity, minHeight: 53, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: directoryRowHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -301,7 +304,7 @@ struct DirectoryPanel: View {
                 Button { chapterActions(index) } label: {
                     FolioSymbol("more", size: 19)
                         .foregroundStyle(FolioColors.secondaryInk)
-                        .frame(width: 53, height: 53).contentShape(Rectangle())
+                        .frame(width: 53, height: directoryRowHeight).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("编辑此章")

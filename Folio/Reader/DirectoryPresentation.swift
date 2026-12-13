@@ -69,7 +69,7 @@ struct DirectoryEmptyState: View {
                 .foregroundStyle(FolioColors.accent)
                 .background(FolioColors.selection, in: Circle())
                 .accessibilityHidden(true)
-            Text(title).font(.folioSerif(22, .semibold)).accessibilityAddTraits(.isHeader).padding(.top, 8)
+            Text(title).font(.folioSerif(22, .bold)).accessibilityAddTraits(.isHeader).padding(.top, 8)
             Text(detail).font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             Button(actionTitle, action: action)
