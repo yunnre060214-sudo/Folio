@@ -90,20 +90,16 @@ jobs:
           path: build/upgrade-evidence/
           if-no-files-found: warn
   capture:
-    name: "${{ matrix.device }} • ${{ matrix.appearance }} • focused retest"
+    name: "${{ matrix.device }} • ${{ matrix.appearance }} • ${{ matrix.shard }}/4"
     needs: build
     runs-on: macos-26
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - device: "iPhone 17"
-            appearance: light
-          - device: "iPhone 17e"
-            appearance: dark
-          - device: "iPhone 17 Pro Max"
-            appearance: light
+        device: ["iPhone 17", "iPhone 17e", "iPhone 17 Pro Max"]
+        appearance: [both]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -112,7 +108,7 @@ jobs:
       - name: Capture actual app states, not previews
         run: |
           set -euo pipefail
-          selection=(--board A4 --board A5 --board D1 --board D2 --board F1 --board I6 --board K2 --board L5)
+          selection=(--shard "${{ matrix.shard }}/4")
           if [[ "${{ matrix.device }}" == "iPhone 17e" ]]; then selection+=(--prefer-compact); fi
           python3 -B Scripts/VisualQA/capture.py --suite figma "${selection[@]}" \
             --device "$PHONE_ID" --appearance "${{ matrix.appearance }}" --output build/visual-evidence
@@ -120,7 +116,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: folio-visual-${{ matrix.device }}-${{ matrix.appearance }}-focused-${{ github.sha }}
+          name: folio-visual-${{ matrix.device }}-${{ matrix.appearance }}-${{ matrix.shard }}-${{ github.sha }}
           retention-days: 14
           if-no-files-found: warn
           path: |
@@ -131,7 +127,7 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: folio-xcresult-${{ matrix.device }}-${{ matrix.appearance }}-focused-${{ github.sha }}
+          name: folio-xcresult-${{ matrix.device }}-${{ matrix.appearance }}-${{ matrix.shard }}-${{ github.sha }}
           retention-days: 3
           if-no-files-found: ignore
           path: build/visual-evidence/**/Folio.xcresult

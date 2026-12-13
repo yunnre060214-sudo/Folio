@@ -31,6 +31,10 @@ enum FolioTypeface {
         return nil
     }
 
+    static func interfaceText(size: CGFloat) -> UIFont {
+        variableFace(sans, size: size, weight: 400) ?? .systemFont(ofSize: size)
+    }
+
     static func chapterNumber(size: CGFloat) -> UIFont {
         variableFace(sans, size: size, weight: 500) ?? .systemFont(ofSize: size, weight: .medium)
     }

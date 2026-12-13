@@ -17,6 +17,7 @@ h2{font-size:1.22em}
 h3{font-size:1.14em}
 h4,h5,h6{font-size:1.04em}
 article>div>:first-child{margin-top:0}
+article>div>:last-child,article>pre:last-child{margin-block-end:0}
 hr{border:0;border-top:1px solid currentColor;opacity:.25;margin:1.2em auto;width:65%}
 blockquote{border-inline-start:3px solid var(--accent,#08665b);color:var(--accent,#08665b);padding:.1em 0 .1em .8em;margin-block-end:2.29em}
 blockquote p:last-child,li p:last-child{margin-bottom:0}
@@ -50,9 +51,10 @@ a[href]::before{content:"";display:inline-block;width:21px;height:21px;margin-in
 .atom-search{background-color:var(--search,#f7dfac)}
 ::selection{background:var(--selection,#b9dfcf)}
 /* Use the actual WebView height, not device names or portrait width. Save space in
-   display ornament, never by shrinking the user's body font or configured line/paragraph rhythm. */
+   display ornament, never by shrinking the user's body font or spacing between paragraphs.
+   Leave no decorative end padding that could generate an empty last page on a short display. */
 @media (max-height: 595px) {
-  article{padding-block:24px 22px}
+  article{padding-block:24px 0}
   h1,h2,h3,h4,h5,h6{margin-block-start:1.05em}
   h1{margin-block-end:.85em}
   blockquote{margin-block-end:1.18em}
@@ -61,7 +63,7 @@ a[href]::before{content:"";display:inline-block;width:21px;height:21px;margin-in
   td,th{padding-block:.57em}
 }
 @media (max-height: 465px) {
-  article{padding-block:18px 18px}
+  article{padding-block:18px 0}
   h1,h2,h3,h4,h5,h6{margin-block-start:.72em}
   h1{margin-block-end:.64em}
   blockquote{margin-block-end:.82em}

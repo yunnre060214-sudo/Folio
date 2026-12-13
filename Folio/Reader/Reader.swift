@@ -409,7 +409,7 @@ struct Reader: View {
                     if let failedLayout, !editingTypography {
                         layoutRetryBar(failedLayout)
                     } else if crossPageSelection != nil {
-                        crossPageBar
+                        crossPageBar(availableHeight: geometry.height)
                             .frame(maxHeight: typeSize.isAccessibilitySize ? min(430, geometry.height * 0.57) : nil)
                     } else if editingTypography {
                         typographyPanel
@@ -1033,8 +1033,12 @@ struct Reader: View {
         return offset > document.chapters[index].bodyStart && offset < NSMaxRange(document.bodyRange(at: index, in: source))
     }
 
-    private var crossPageBar: some View {
-        ReaderInlineTray(title: crossPageSelection?.endpoint == nil ? "跨页选择" : "跨页摘录",
+    private func crossPageBar(availableHeight: CGFloat) -> some View {
+        // Keep more of the anchored selection visible above the excerpt on
+        // short screens. Don't change the page, the text, or the button targets.
+        let compact = availableHeight < 700 && !typeSize.isAccessibilitySize && crossPageSelection?.endpoint != nil
+        let sectionGap: CGFloat = compact ? 9 : 16
+        return ReaderInlineTray(title: crossPageSelection?.endpoint == nil ? "跨页选择" : "跨页摘录",
                          closeTitle: "取消", closeLabel: "取消跨页选择", close: { crossPageSelection = nil }) {
             if let pick = crossPageSelection {
                 let startPage = crossStartPage ?? pageIndex + 1
@@ -1052,15 +1056,15 @@ struct Reader: View {
                             .accessibilityIdentifier("cross.chapterPage")
                     }
                 }
-                .padding(.top, 16)
+                .padding(.top, sectionGap)
                 if let quote = pick.text(in: source) {
                     Text(String(quote.prefix(450)).trimmingCharacters(in: .whitespacesAndNewlines)
                         .replacingOccurrences(of: "\n+", with: " ", options: .regularExpression))
                         .font(.folioSerif(16, .regular))
                         .foregroundStyle(FolioColors.secondaryInk)
                         .lineLimit(3)
-                        .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
-                        .padding(.top, 16)
+                        .frame(maxWidth: .infinity, minHeight: compact ? 76 : 104, alignment: .topLeading)
+                        .padding(.top, sectionGap)
                     HStack(spacing: 10) {
                         Button("复制", action: copyAcrossPages)
                             .buttonStyle(FolioSecondaryButtonStyle())
@@ -1072,8 +1076,8 @@ struct Reader: View {
                             .buttonStyle(FolioPrimaryButtonStyle())
                             .accessibilityIdentifier("cross.note")
                     }
-                    .padding(.top, 16)
-                    .padding(.bottom, 11)
+                    .padding(.top, sectionGap)
+                    .padding(.bottom, compact ? 6 : 11)
                 } else {
                     HStack {
                         crossTurn(direction: -1).disabled(pageIndex == 0 && chapterIndex == 0)

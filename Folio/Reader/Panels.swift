@@ -562,6 +562,16 @@ private struct CommittedSearchField: View {
 /// keeps text, marked input, placeholder and caret in a single native rectangle,
 /// without relying on the private leading icon width of a particular UISearchBar.
 final class FolioSearchInput: UISearchTextField {
+    func applySearchStyle(prompt: String) {
+        font = UIFontMetrics(forTextStyle: .body).scaledFont(for: FolioTypeface.interfaceText(size: 16))
+        adjustsFontForContentSizeCategory = true
+        textColor = UIColor(FolioColors.ink)
+        attributedPlaceholder = NSAttributedString(
+            string: prompt, attributes: [.foregroundColor: UIColor(FolioColors.muted)]
+        )
+        accessibilityLabel = prompt
+    }
+
     override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: min(4, bounds.width / 2), dy: 0) }
     override func editingRect(forBounds bounds: CGRect) -> CGRect { textRect(forBounds: bounds) }
     override func placeholderRect(forBounds bounds: CGRect) -> CGRect { textRect(forBounds: bounds) }
@@ -576,16 +586,12 @@ private struct NativeCommittedSearchField: UIViewRepresentable {
 
     func makeUIView(context: Context) -> FolioSearchInput {
         let field = FolioSearchInput(frame: .zero)
-        field.placeholder = prompt
-        field.accessibilityLabel = prompt
+        field.applySearchStyle(prompt: prompt)
         field.accessibilityTraits.insert(.searchField)
         field.autocapitalizationType = .none
         field.returnKeyType = .search
         field.text = text
         field.delegate = context.coordinator
-        field.font = UIFont.preferredFont(forTextStyle: .body)
-        field.textColor = UIColor(FolioColors.ink)
-        field.adjustsFontForContentSizeCategory = true
         field.backgroundColor = .clear
         field.borderStyle = .none
         field.leftView = nil

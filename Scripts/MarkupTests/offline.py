@@ -134,6 +134,47 @@ $$
         page.evaluate("folio.style({size:'28px'}); folio.jump(0)")
         assert page.locator("article").evaluate("e=>getComputedStyle(e).fontSize")=="28px"
     print("short WebView verified: all specimen table rows, scroll paging and UTF-16 jump at three widths")
+    def compact_load(text,width=375,height=524):
+        page.set_viewport_size({"width":width,"height":height})
+        page.evaluate("(input)=>folio.load(input)",{"text":text,"token":"tail",
+          "style":{"size":"19px","line":"1.47","para":"15px","left":"25px","right":"25px"}})
+        return page.evaluate("events.at(-1)")
+
+    # Regression: a short source whose last link fits must not acquire a second
+    # page from CSS margin or chrome alone. Still report a real chapter action.
+    utf16=lambda text:len(text.encode("utf-16-le"))//2
+    for width,height in ((375,524),(402,731)):
+        one=compact_load(short_sample,width,height)
+        last=page.locator("article a").last.bounding_box()
+        assert last and last["y"]+last["height"] <= height, (width,height,last)
+        assert one["page"]==one["total"]==1 and one["a"]==0 and one["b"]==utf16(short_sample), one
+        page.evaluate("folio.step(1)")
+        assert page.evaluate("events.at(-1)")=={"kind":"chapter","token":"tail","direction":1}
+        page.evaluate("folio.step(-1)")
+        assert page.evaluate("events.at(-1)")=={"kind":"chapter","token":"tail","direction":-1}
+
+    for ending, selector in (("## 最末章节","h2"),
+            ("| 名称 | 结果 |\n| --- | --- |\n| 完整 | 可见 |","table"),
+            ("~~~swift\nlet end = \"完整末行\"\n~~~","pre")):
+        text="起点含 Emoji 📚，其原始偏移不能被截尾改变。\n\n"+ending
+        one=compact_load(text)
+        last=page.locator("article "+selector).bounding_box()
+        assert last and last["y"]+last["height"] <= 524
+        assert one["total"]==1 and one["b"]==utf16(text), (selector,one)
+
+    overflowing=short_sample+"\n\n"+("📚额外文字必须进入后续正文，不能假装全在首屏。"*12)
+    first=compact_load(overflowing)
+    assert first["total"]>1 and first["b"]<utf16(overflowing), first
+    page.evaluate("folio.step(1)")
+    following=page.evaluate("events.at(-1)")
+    assert following["page"]==2 and first["a"]<following["a"]<=first["b"]<following["b"], (first,following)
+    page.evaluate("folio.step(-1)")
+    assert page.evaluate("events.at(-1).a")==0
+    last_word=page.evaluate("(s)=>s.lastIndexOf('后续正文')",overflowing)
+    page.evaluate("(offset)=>folio.jump(offset)",last_word)
+    jumped=page.evaluate("events.at(-1)")
+    assert jumped["a"]<=last_word<jumped["b"]==utf16(overflowing), jumped
+    print("tail spacing verified: no empty last page, real overflow and UTF-16 navigation intact")
     # Safe link/image fallback. No remote subresource was fetched; the only optional image URL was local data.
     assert all(url in (asset.as_uri(), local_typeface) or url.startswith("data:image/") for url in requests)
     print("offline DOM verified: blocks, tables, math, code, literals, no external requests, source selection and paging")

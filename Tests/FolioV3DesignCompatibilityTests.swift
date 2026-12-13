@@ -130,7 +130,11 @@ final class FolioV3DesignCompatibilityTests: XCTestCase {
             field.semanticContentAttribute = direction
             for width in [CGFloat(120), 195, 260, 310] {
                 field.bounds = CGRect(x: 0, y: 0, width: width, height: 44)
-                field.placeholder = "在本书中搜索"
+                field.applySearchStyle(prompt: "在本书中搜索")
+                XCTAssertEqual(field.placeholder, "在本书中搜索")
+                XCTAssertEqual(field.accessibilityLabel, field.placeholder)
+                XCTAssertEqual(field.font?.familyName, UIFont(name: FolioTypeface.sans, size: 16)?.familyName)
+                XCTAssertTrue(field.adjustsFontForContentSizeCategory)
                 for value in ["", "渡口", String(repeating: "ملف 目录🌊", count: 20)] {
                     field.text = value
                     field.layoutIfNeeded()

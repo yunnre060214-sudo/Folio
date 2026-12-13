@@ -201,6 +201,102 @@ final class FormattedReadingTests: XCTestCase {
         XCTAssertEqual(after as? String, "28px")
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor
+    func testSEMarkdownFixtureDoesNotTurnDecorativeEndSpaceIntoAPage() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = try FolioReviewFixtures.make(in: folder, board: "I1")
+        let id = FolioReviewFixtures.mathBookID
+        let (content, _) = try await library.readingContent(id)
+        let original = content.source as String
+        let settings = library.readingSettings(for: id)
+        let style = ["size": "\(settings.size)px",
+                     "line": String(1.10 + settings.lineSpacing / settings.size),
+                     "para": "\(settings.paragraphSpacing)px",
+                     "left": "\(settings.leftMargin)px", "right": "\(settings.rightMargin)px"]
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let log = TestPageLog()
+        config.userContentController.add(log, name: "folio")
+        config.setURLSchemeHandler(FolioMarkupTypeface(), forURLScheme: FolioMarkupTypeface.scheme)
+        // The SE's actual 375 x 667 screen reserves 99 points for the reader
+        // header and 44 for the footer, leaving a 375 x 524 article viewport.
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 375, height: 524), configuration: config)
+        let file = try XCTUnwrap(Bundle.main.url(forResource: "FolioMarkup", withExtension: "html"))
+        let html = try String(contentsOf: file, encoding: .utf8)
+        let loaded = expectation(description: "Bundled Markdown engine loaded")
+        let delegate = Loaded(loaded)
+        view.navigationDelegate = delegate
+        defer {
+            view.navigationDelegate = nil
+            view.configuration.userContentController.removeScriptMessageHandler(forName: "folio")
+        }
+        view.loadHTMLString(html, baseURL: nil)
+        await fulfillment(of: [loaded], timeout: 20)
+
+        let initialInput: [String: Any] = ["token": "se", "text": original, "style": style]
+        let metrics = try await view.callAsyncJavaScript("""
+        const fonts = await document.fonts.load('500 19px "Folio Reading Serif"', '阅读');
+        window.folio.load(input);
+        const viewport = document.querySelector('#viewport');
+        const link = document.querySelector('article a:last-of-type');
+        return { font:fonts.length===1, height:viewport.clientHeight, bottom:link.getBoundingClientRect().bottom };
+        """, arguments: ["input": initialInput], in: nil, contentWorld: .page)
+        let measured = try XCTUnwrap(metrics as? [String: Any])
+        XCTAssertEqual(measured["font"] as? Bool, true)
+        XCTAssertEqual(measured["height"] as? Int, 524)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(measured["bottom"] as? Double), 524)
+        let screen = try await log.waitFor("page", token: "se")
+        XCTAssertEqual(screen["page"] as? Int, 1)
+        XCTAssertEqual(screen["total"] as? Int, 1)
+        XCTAssertEqual(screen["b"] as? Int, original.utf16.count)
+        _ = try await view.callAsyncJavaScript("window.folio.step(1); return true;",
+                                              arguments: [:], in: nil, contentWorld: .page)
+        let chapter = try await log.waitFor("chapter", token: "se")
+        XCTAssertEqual(chapter["direction"] as? Int, 1)
+
+        let longer = original + "\n\n" + String(repeating: "📚额外文字必须翻到后续正文。", count: 15)
+        let longerInput: [String: Any] = ["token": "long", "text": longer, "style": style]
+        _ = try await view.callAsyncJavaScript("window.folio.load(input); return true;",
+                                              arguments: ["input": longerInput],
+                                              in: nil, contentWorld: .page)
+        let head = try await log.waitFor("page", token: "long")
+        XCTAssertGreaterThan(try XCTUnwrap(head["total"] as? Int), 1)
+        XCTAssertLessThan(try XCTUnwrap(head["b"] as? Int), longer.utf16.count)
+        log.clear()
+        _ = try await view.callAsyncJavaScript("window.folio.step(1); return true;",
+                                              arguments: [:], in: nil, contentWorld: .page)
+        let next = try await log.waitFor("page", token: "long", page: 2)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(next["a"] as? Int), try XCTUnwrap(head["b"] as? Int))
+        XCTAssertGreaterThan(try XCTUnwrap(next["b"] as? Int), try XCTUnwrap(head["b"] as? Int))
+        withExtendedLifetime(delegate) {}
+    }
+
+    @MainActor
+    private final class TestPageLog: NSObject, WKScriptMessageHandler {
+        private var messages: [[String: Any]] = []
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.frameInfo.isMainFrame, let body = message.body as? [String: Any] { messages.append(body) }
+        }
+
+        func clear() { messages.removeAll() }
+
+        func waitFor(_ kind: String, token: String, page: Int? = nil) async throws -> [String: Any] {
+            for _ in 0..<100 {
+                if let message = messages.first(where: {
+                    $0["kind"] as? String == kind && $0["token"] as? String == token &&
+                    (page == nil || $0["page"] as? Int == page)
+                }) { return message }
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            return try XCTUnwrap(nil as [String: Any]?, "No \(kind) event for \(token) in real WebKit.")
+        }
+    }
+    #endif
+
     @MainActor private final class Loaded: NSObject,WKNavigationDelegate {
         let done:XCTestExpectation
         init(_ e:XCTestExpectation){done=e}

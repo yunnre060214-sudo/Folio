@@ -530,7 +530,20 @@ final class FolioVisualReviewTests: XCTestCase {
         case "H3": requireLabel("加宽两侧", in: app); requireLabel("左手", in: app)
         case "H4": requireID("typography.section.paragraph", in: app)
         case "H5": requireLabel("版本与更新", in: app)
-        case "I1": XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 8))
+        case "I1":
+            XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 8))
+            // With the isolated default-size article, even the SE keeps the
+            // complete original and its trailing link on one measured page.
+            if app.frame.width >= 375 && app.frame.height >= 667 {
+                let page = app.buttons["rich.pages"]
+                let single = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "label == %@", "本章第 1 页，共 1 页，显示工具栏"),
+                    object: page
+                )
+                XCTAssertEqual(XCTWaiter.wait(for: [single], timeout: 12), .completed, app.debugDescription)
+                XCTAssertTrue(app.links["更多例题"].firstMatch.waitForExistence(timeout: 8),
+                              "The complete Markdown article must include its last link.")
+            }
         case "I2": requireLabel("显示原文", in: app); requireLabel("阅读进度", in: app)
         case "I3": requireID("reader.chapterPage", in: app); XCTAssertFalse(app.webViews.firstMatch.exists)
         case "I4": requireLabel("在浏览器中打开", in: app)

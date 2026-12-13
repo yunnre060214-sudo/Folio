@@ -20,6 +20,7 @@ final class ReaderSelectionActionBridge {
         let epoch: Int
     }
 
+    @MainActor
     private enum Action {
         case control(UIAction), command(UICommand)
 
