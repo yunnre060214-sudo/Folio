@@ -15,8 +15,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: folio-visual-${{ github.ref }}
-  cancel-in-progress: true
+  group: folio-visual-${{ github.sha }}
+  cancel-in-progress: false
 jobs:
   build:
     name: Verify resources and compile app + test hosts
@@ -37,7 +37,7 @@ jobs:
             -configuration Debug -destination "id=$PHONE_ID" -destination-timeout 120 \
             -derivedDataPath "$PWD/build/preflight" CODE_SIGNING_ALLOWED=NO | tee build/preflight.log
       - name: Verify the unsigned arm64 IPA without publishing
-        run: GITHUB_RUN_NUMBER=22 bash Scripts/build-ipa.sh --package-only
+        run: bash Scripts/build-ipa.sh --package-only
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
@@ -66,17 +66,44 @@ jobs:
           retention-days: 7
           path: build/regression.log
           if-no-files-found: ignore
+  upgrade:
+    name: Install over a real v2.9 library and check two cold starts
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: 4a82fb35dea85baebdc5185a1bd1c51c9038f971
+          path: build/prior
+          persist-credentials: false
+      - run: bash Scripts/VisualQA/xcode-setup.sh
+      - run: python3 -B Scripts/VisualQA/upgrade.py --output build/upgrade-evidence
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-${{ github.sha }}
+          retention-days: 14
+          path: build/upgrade-evidence/
+          if-no-files-found: warn
   capture:
     name: "${{ matrix.device }} • ${{ matrix.appearance }} • ${{ matrix.shard }}/4"
     needs: build
     runs-on: macos-26
-    timeout-minutes: 48
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         device: ["iPhone 17"]
         appearance: [light]
         shard: [1, 2, 3, 4]
+        include:
+          - device: "iPhone 17e"
+            appearance: dark
+            shard: sample
     steps:
       - uses: actions/checkout@v5
         with:
@@ -84,7 +111,14 @@ jobs:
       - run: bash Scripts/VisualQA/xcode-setup.sh "${{ matrix.device }}"
       - name: Capture actual app states, not previews
         run: |
-          python3 -B Scripts/VisualQA/capture.py --suite figma --shard "${{ matrix.shard }}/4" \
+          set -euo pipefail
+          selection=(--shard "${{ matrix.shard }}/4")
+          if [[ "${{ matrix.shard }}" == sample ]]; then
+            selection=(--board A1 --board A2 --board A3 --board A4 --board A5 --board B6 --board C1
+              --board D4 --board E3 --board F1 --board F6 --board G4 --board H1 --board I1 --board J1 --board M6)
+          fi
+          if [[ "${{ matrix.device }}" == "iPhone 17e" ]]; then selection+=(--prefer-compact); fi
+          python3 -B Scripts/VisualQA/capture.py --suite figma "${selection[@]}" \
             --device "$PHONE_ID" --appearance "${{ matrix.appearance }}" --output build/visual-evidence
       - name: Retain raw PNGs, indexes and diagnostics even after an assertion failure
         if: always()

@@ -17,7 +17,7 @@ struct FolioPaperTopBar<Trailing: View>: View {
             ZStack {
                 HStack {
                     Button(action: close) {
-                        Image(systemName: leadingIcon ?? (back ? "chevron.left" : "xmark")).font(.system(size: 17))
+                        FolioSymbol(leadingIcon ?? (back ? "left" : "close"), size: 24)
                             .frame(width: 44, height: barHeight).contentShape(Rectangle())
                     }
                     .accessibilityLabel(closeLabel ?? (back ? "返回" : "关闭"))
@@ -36,6 +36,7 @@ struct FolioPaperTopBar<Trailing: View>: View {
                     .accessibilityAddTraits(.isHeader)
                     .accessibilitySortPriority(1)
             }
+            .offset(y: -6)
             .buttonStyle(.plain)
             .foregroundStyle(FolioColors.ink)
             FolioDivider().padding(.horizontal, FolioDesign.inset)
@@ -49,6 +50,8 @@ struct DirectoryEmptyState: View {
     let detail: String
     let icon: String
     let actionTitle: String
+    var topInset: CGFloat = 96
+    var actionGap: CGFloat = 32
     let action: () -> Void
 
     var body: some View {
@@ -61,7 +64,7 @@ struct DirectoryEmptyState: View {
 
     private var contents: some View {
         VStack(spacing: 16) {
-            Image(systemName: icon).font(.system(size: 26, weight: .light))
+            FolioSymbol(icon, size: 36)
                 .frame(width: 74, height: 74)
                 .foregroundStyle(FolioColors.accent)
                 .background(FolioColors.selection, in: Circle())
@@ -72,10 +75,10 @@ struct DirectoryEmptyState: View {
             Button(actionTitle, action: action)
                 .buttonStyle(FolioPrimaryButtonStyle())
                 .frame(maxWidth: 192)
-                .padding(.top, 32)
+                .padding(.top, actionGap)
         }
         .padding(.horizontal, FolioDesign.inset + 14)
-        .padding(.top, 96)
+        .padding(.top, topInset)
         .padding(.bottom, 32)
     }
 }

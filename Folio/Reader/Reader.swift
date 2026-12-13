@@ -193,6 +193,17 @@ struct Reader: View {
         let requestedDiscard = typographyScopeConfirmation
         return Group { if formatted { richViewport } else { nativeViewport } }
         .statusBarHidden(hidesStatusBar)
+        .overlay {
+            if compactPanel != nil {
+                // UIKit's default dim behind this short sheet is ~13%; the branded
+                // presentation uses ~32% without allowing touches through its backdrop.
+                FolioColors.backdrop.opacity(0.68)
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(reduceMotion ? nil : FolioDesign.chromeAnimation, value: compactPanel)
         .folioModalOverlay(isPresented: $richMenu, title: "阅读菜单", closeTitle: "完成") { richMenuRows }
         .folioConfirmation(isPresented: Binding(get: { richLink != nil }, set: { if !$0 { richLink = nil } }),
                            title: "打开外部链接？",
@@ -204,7 +215,7 @@ struct Reader: View {
         }
         .folioConfirmation(isPresented: Binding(get: { typographyScopeConfirmation != nil },
                                                set: { if !$0 { typographyScopeConfirmation = nil } }),
-                           title: "舍弃本书排版？",
+                           title: "改用通用排版？",
                            detail: requestedDiscard?.detail ?? "",
                            confirm: "舍弃本书排版") {
             typographyScopeConfirmation = nil
@@ -296,12 +307,8 @@ struct Reader: View {
         }
         .fullScreenCover(isPresented: $managingFonts, onDismiss: { readerFontImportFailure = nil }) {
             NavigationStack {
-                ImportedFontsPanel(initialFailure: readerFontImportFailure, didImport: adoptReadingFont)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("完成") { managingFonts = false }.accessibilityIdentifier("fonts.manage.done")
-                        }
-                    }
+                ImportedFontsPanel(initialFailure: readerFontImportFailure, didImport: adoptReadingFont,
+                                   close: { managingFonts = false })
             }
             .folioOptionHost()
             .statusBarHidden(false)
@@ -316,6 +323,7 @@ struct Reader: View {
                 .folioOptionHost()
                 .presentationCornerRadius(24)
                 .presentationDragIndicator(.visible)
+                .presentationBackgroundInteraction(.disabled)
         }
         .fullScreenCover(item: $markDraft) { draft in
             NoteEditor(mark: draft.mark,
@@ -366,8 +374,7 @@ struct Reader: View {
                 .overlay(alignment: .topTrailing) {
                     if !controls && compactPanel == nil && bookmarkOnPage != nil && bookmarkPull == 0 {
                         Button(action: toggleBookmark) {
-                            Image(systemName: "bookmark")
-                                .font(.system(size: 21, weight: .medium))
+                            FolioSymbol("marked", size: 31, weight: .regular)
                                 .foregroundStyle(Color(uiColor: ReaderOverlayPalette.warning(on: paper)))
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -405,7 +412,7 @@ struct Reader: View {
                     } else if controls {
                         bottomBar
                     } else if let notice = bookmarkNotice {
-                        ReaderPill(text: notice.announcement)
+                        ReaderPill(text: notice.announcement, minimumWidth: 196)
                             .accessibilityIdentifier(FolioQA.isBoard("M3") ? "review.M3" : "reader.bookmark.notice")
                             .padding(.bottom, 58)
                             .allowsHitTesting(false)
@@ -466,9 +473,7 @@ struct Reader: View {
                 (index == 0 && NSIntersectionRange($0, headingRange).length > 0) ? $0 : nil
             }
             let selectingAcrossPages = crossPageSelection != nil
-            let selectedRange = (crossPageSelection?.range ?? (chapterEdit != nil ? selectionSnapshot : nil))
-                .map { NSIntersectionRange($0, range) }
-                .flatMap { $0.length > 0 ? $0 : nil }
+            let selectedRange = visibleSelectionRange(on: range)
             let showsCaption = !controls
             return ReadingSurfacePage(id: preview ? Int.min : item.id, slot: item.number,
                                       offset: CGFloat(item.number) * geometry.width,
@@ -501,6 +506,19 @@ struct Reader: View {
                 pageFooter(currentPage.layout, index: currentPage.index, paper: paper)
             }
         }
+    }
+
+    private func visibleSelectionRange(on page: NSRange) -> NSRange? {
+        func intersection(_ range: NSRange) -> NSRange? {
+            let overlap = NSIntersectionRange(range, page)
+            return overlap.length > 0 ? overlap : nil
+        }
+        if let selection = crossPageSelection {
+            // Once both ends are chosen, the excerpt itself previews the full saved
+            // span. Keep the actual touch anchors marked rather than covering the book.
+            return intersection(selection.anchor) ?? selection.endpoint.flatMap(intersection)
+        }
+        return chapterEdit != nil ? selectionSnapshot.flatMap(intersection) : nil
     }
 
     private var currentPage: PageLocation? {
@@ -564,30 +582,27 @@ struct Reader: View {
                          crossPageSelection?.endpoint = pagination.sourceSelection(on: index, range: range)
                          crossEndPage = index + 1
                      },
-                     selectionChanged: { selected in
-                         if isActive(), crossPageSelection == nil {
-                             selection = selected != nil
-                             if let selected, selected.location >= 0, selected.location < pagination.pages[index].length,
-                                selected.length <= pagination.pages[index].length - selected.location {
-                                 pagingTouch?.ownedByTextSelection = true
-                                 // Only an intentional hold installs the persistent bar.
-                                 if selectionSnapshot != nil {
-                                     selectionSnapshot = pagination.sourceSelection(on: index, range: selected)
-                                 }
-                             } else if selectionSnapshot != nil, chapterEdit == nil, initialReviewSelection == nil {
+                     selectionChanged: { local, bounds in
+                         guard isActive(), navigation == nil, landingPage == nil, crossPageSelection == nil,
+                               panel == nil, compactPanel == nil, markDraft == nil, chapterEdit == nil else { return }
+                         guard let local else {
+                             selection = false
+                             if initialReviewSelection == nil {
                                  selectionSnapshot = nil
                                  selectionBounds = nil
                              }
+                             return
                          }
-                     }, captureStart: { local, bounds in
-                         guard isActive(), navigation == nil, landingPage == nil, crossPageSelection == nil else { return }
+                         // UIKit reports both touch selection and selections created without a hold
+                         // (keyboard and assistive technology). A caret alone never claims paging.
+                         let span = pagination.sourceSelection(on: index, range: local)
+                         guard span.length > 0 else { return }
                          pagingTouch?.ownedByTextSelection = true
-                         selectionSnapshot = pagination.sourceSelection(on: index, range: local)
-                         selectionBounds = bounds?.offsetBy(dx: geometry.leftMargin, dy: bodyTop)
-                         controls = false
-                     }, reportSelectionBounds: { bounds in
-                         guard isActive(), !selectingAcrossPages else { return }
-                         selectionBounds = bounds?.offsetBy(dx: geometry.leftMargin, dy: bodyTop)
+                         selection = true
+                         if selectionSnapshot != span { selectionSnapshot = span }
+                         let frame = bounds?.offsetBy(dx: geometry.leftMargin, dy: bodyTop)
+                         if selectionBounds != frame { selectionBounds = frame }
+                         if controls { controls = false }
                      }, initialReviewRange: isActive() ? initialReviewSelection : nil)
                 .frame(width: bodySize.width, height: bodySize.height)
                 .offset(x: geometry.leftMargin, y: bodyTop)
@@ -616,6 +631,7 @@ struct Reader: View {
         .padding(.leading, pagination.geometry.leftMargin)
         .padding(.trailing, pagination.geometry.rightMargin)
         .frame(height: 44)
+        .offset(y: 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(FolioQA.isBoard("A2") ? "review.A2" : FolioQA.isBoard("A6") ? "review.A6" : "reader.footer")
@@ -640,7 +656,7 @@ struct Reader: View {
                             Rectangle()
                                 .fill(Color(uiColor: ReaderOverlayPalette.warning(on: paper)))
                                 .frame(width: 29, height: 2)
-                                .offset(y: 28)
+                                .offset(y: 31)
                                 .allowsHitTesting(false)
                         }
                     }
@@ -656,31 +672,40 @@ struct Reader: View {
             Text(book.title)
                 .font(.folioSerif(16, .semibold))
                 .lineLimit(1)
-                .padding(.horizontal, 106)
+                .padding(.horizontal, 103)
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
             HStack(spacing: 2) {
                 Button { dismiss() } label: {
-                    Label("书架", systemImage: "chevron.left")
-                        .font(.folio(15, .medium))
-                        .labelStyle(.titleAndIcon)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 12) {
+                        FolioSymbol("left", size: 24, weight: .light)
+                        Text("书架").font(.folio(15, .medium))
+                    }
+                    .padding(.leading, 10)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 Spacer()
                 Button(action: toggleBookmark) {
-                    FolioIcon(bookmarkOnPage == nil ? "bookmark" : "bookmark.fill")
+                    FolioSymbol(bookmarkOnPage == nil ? "mark" : "marked", size: 24, weight: .light)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel(bookmarkOnPage == nil ? "添加书签" : (bookmarksOnPage.count > 1 ? "管理本页书签" : "移除书签"))
                 .disabled(pagination == nil)
-                Button { open(.settings) } label: { FolioIcon("gearshape") }
+                Button { open(.settings) } label: {
+                    FolioSymbol("settings", size: 24, weight: .light)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
                     .accessibilityLabel("阅读偏好")
             }
         }
         .buttonStyle(.plain)
         .foregroundStyle(FolioColors.ink)
-        .padding(.horizontal, 14)
-        .frame(height: 46)
+        .padding(.leading, 8)
+        .padding(.trailing, 9)
+        .frame(height: 44)
         .background(FolioColors.paper.ignoresSafeArea(edges: .top))
         .overlay(alignment: .bottom) { FolioDivider().padding(.horizontal, FolioDesign.inset) }
         .accessibilityElement(children: .contain)
@@ -688,18 +713,22 @@ struct Reader: View {
     }
 
     private var bottomBar: some View {
-        HStack(spacing: 0) {
-            dockButton(.contents) { open(.directory) }
-            dockButton(.search) { open(.search) }
-            dockButton(.typography) { openTypography() }
-            dockButton(.marks) { open(.marks) }
-            dockButton(.progress) { open(.progress) }
+        GeometryReader { proxy in
+            let inset = min(36, max(0, (proxy.size.width - 5 * FolioDesign.tapTarget) / 2))
+            let spacing = max(0, (proxy.size.width - 2 * inset - 5 * toolbarHeight) / 4)
+            HStack(spacing: spacing) {
+                dockButton(.contents) { open(.directory) }
+                dockButton(.search) { open(.search) }
+                dockButton(.typography) { openTypography() }
+                dockButton(.marks) { open(.marks) }
+                dockButton(.progress) { open(.progress) }
+            }
+            .padding(.horizontal, inset)
         }
         .foregroundStyle(FolioColors.ink)
-        .padding(.horizontal, 24)
         .frame(height: toolbarHeight)
-        .padding(.top, 18)
-        .padding(.bottom, 12)
+        .padding(.top, 22)
+        .padding(.bottom, 16)
         .background(FolioColors.paper.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) { FolioDivider() }
     }
@@ -717,7 +746,7 @@ struct Reader: View {
         Button(action: action) {
             icon
                 .accessibilityHidden(true)
-                .frame(maxWidth: .infinity, minHeight: FolioDesign.tapTarget)
+                .frame(maxWidth: .infinity, minHeight: toolbarHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -817,6 +846,7 @@ struct Reader: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(FolioQA.isBoard("F1") ? "review.F1" : "reader.selection")
         .accessibilityAction(named: Text("分享所选文字")) { shareSelection(span) }
+        .accessibilityAction(named: Text("取消选区")) { clearCapturedSelection() }
         .accessibilityAction(.escape) { clearCapturedSelection() }
     }
 
@@ -851,16 +881,19 @@ struct Reader: View {
                     }
                     .accessibilityIdentifier("reader.split.title")
                 if let span = selectionSnapshot, let text = readableSelection(span) {
-                    Text("新章将从「\(text.trimmingCharacters(in: .whitespacesAndNewlines))」开始。")
+                    let excerpt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let quote = excerpt.hasPrefix("「") && excerpt.hasSuffix("」") ? excerpt : "「" + excerpt + "」"
+                    Text("新章将从\(quote)开始。")
                         .font(.folio(14))
                         .foregroundStyle(FolioColors.secondaryInk)
                         .lineLimit(2)
+                        .padding(.top, 10)
                 }
                 Button("保存新章节") { applyChapterEdit() }
                     .buttonStyle(FolioPrimaryButtonStyle())
                     .frame(maxWidth: .infinity)
                     .disabled(!canSplit(at: offset))
-                    .padding(.top, 20)
+                    .padding(.top, 46)
                     .accessibilityIdentifier(FolioQA.isBoard("F3") ? "review.F3" : "reader.split.save")
             }
         }
@@ -894,11 +927,12 @@ struct Reader: View {
                 }
                 .padding(.top, 16)
                 if let quote = pick.text(in: source) {
-                    Text(quote.trimmingCharacters(in: .whitespacesAndNewlines))
-                        .font(.folio(16))
+                    Text(String(quote.prefix(450)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        .replacingOccurrences(of: "\n+", with: " ", options: .regularExpression))
+                        .font(.folioSerif(16, .regular))
                         .foregroundStyle(FolioColors.secondaryInk)
                         .lineLimit(3)
-                        .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
                         .padding(.top, 16)
                     HStack(spacing: 10) {
                         Button("复制", action: copyAcrossPages)
@@ -923,7 +957,7 @@ struct Reader: View {
                             .disabled(pagination?.isComplete == true && pageIndex + 1 == pagination?.pages.count &&
                                       chapterIndex + 1 == document.chapters.count)
                     }
-                    .padding(.vertical, 13)
+                    .padding(.top, 18)
                 }
             }
         }
@@ -942,8 +976,10 @@ struct Reader: View {
 
     private func crossTurn(direction: Int) -> some View {
         Button { turn(direction) } label: {
-            FolioIcon(direction < 0 ? "chevron.left" : "chevron.right")
+            FolioSymbol(direction < 0 ? "left" : "right", size: 24, weight: .light)
+                .frame(width: 44, height: 44)
                 .background(FolioColors.surface, in: Circle())
+                .contentShape(Circle())
         }
         .accessibilityLabel(direction < 0 ? "选择上一页" : "选择下一页")
     }
@@ -975,22 +1011,22 @@ struct Reader: View {
     private func returnBar(paper: ReadingSettings.Paper) -> some View {
         HStack(spacing: 7) {
             Button(action: returnToPreviousPosition) {
-                ReaderPill(text: "返回正在读")
+                ReaderPill(text: "返回正在读", minimumWidth: 161)
             }
             .buttonStyle(.plain)
             .disabled(navigation?.history == .clear)
             Button(action: dismissReturnPoint) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .medium))
+                FolioSymbol("close", size: 19, weight: .light)
                     .foregroundStyle(Color(uiColor: paper.ink))
                     .frame(width: 44, height: 44)
-                    .background(Color(uiColor: paper.ink.withAlphaComponent(0.055)), in: Circle())
+                    .background(FolioColors.surface, in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭返回按钮")
         }
         .accessibilityElement(children: .contain)
+        .offset(x: 9)
         .accessibilityIdentifier(FolioQA.isBoard("D3") ? "review.D3" : "reader.return")
     }
 
@@ -1005,7 +1041,7 @@ struct Reader: View {
             let multiple = bookmarksOnPage.count > 1
             Rectangle()
                 .fill(FolioColors.selection)
-                .frame(height: 47)
+                .frame(height: 45)
                 .background(FolioColors.selection.ignoresSafeArea(edges: .top))
                 .opacity(min(1, bookmarkPull / 28))
                 .allowsHitTesting(false)
@@ -1026,7 +1062,7 @@ struct Reader: View {
         guard !Task.isCancelled, request.active, geometry.width > 100, geometry.height > 200 else { return }
         #if DEBUG && targetEnvironment(simulator)
         if let id = request.navigation?.id, id == reviewDelayedLayout {
-            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            do { try await Task.sleep(for: .seconds(45)) } catch { return }
             guard !Task.isCancelled, navigation?.id == id else { return }
             reviewDelayedLayout = nil
         }
@@ -1820,11 +1856,12 @@ struct Reader: View {
         let ink = Color(uiColor: paper.ink)
         let mutedInk = Color(uiColor: paper.secondaryInk(increasedContrast: contrast == .increased))
         let settings = activeSettings
-        let style: [String: String] = ["size": "\(settings.size)px", "line": String(1.25 + settings.lineSpacing / settings.size),
+        let style: [String: String] = ["size": "\(settings.size)px", "line": String(1.10 + settings.lineSpacing / settings.size),
                      "para": "\(settings.paragraphSpacing)px", "left": "\(settings.leftMargin)px", "right": "\(settings.rightMargin)px",
                      "ink": Self.webColor(paper.ink), "paper": Self.webColor(paper.background),
                      "tracking": "\(settings.tracking ?? 0)px",
                      "accent": Self.webColor(ReaderOverlayPalette.accent(on: paper)),
+                     "table-tint": paper.isDark ? "#2a4941" : "#e2efe9",
                      "block": paper == .folioDay ? "#f4f3ed" : "color-mix(in srgb, var(--ink) 5%, var(--paper))",
                      "selection": Self.webColor(ReaderOverlayPalette.selection(on: paper)),
                      "search": Self.webColor(ReaderOverlayPalette.search(on: paper))]
@@ -1863,7 +1900,7 @@ struct Reader: View {
                         .transition(reduceMotion ? .identity : .offset(y: 24).combined(with: .opacity))
                 } else if !richMenu && richLink == nil && !richFailed {
                     if let notice = bookmarkNotice {
-                        ReaderPill(text: notice.announcement)
+                        ReaderPill(text: notice.announcement, minimumWidth: 196)
                             .padding(.bottom, 58)
                             .allowsHitTesting(false)
                     } else if positionBeforeJump != nil {
@@ -1898,11 +1935,11 @@ struct Reader: View {
                 Spacer()
                 Button("取消选区") { clearRichSelection() }
             } else if controls {
-                richButton("list.bullet", "目录") { open(.directory) }
-                richButton("magnifyingglass", "全文搜索") { open(.search) }
-                richButton(bookmarkOnPage == nil ? "bookmark" : "bookmark.fill", "切换书签") { toggleBookmark() }
-                richButton("bookmark.square", "标记列表") { open(.marks) }
-                richButton("ellipsis", "排版阅读菜单") { controls = false; richMenu = true }
+                richButton("toc", "目录") { open(.directory) }
+                richButton("search", "全文搜索") { open(.search) }
+                richButton(bookmarkOnPage == nil ? "mark" : "marked", "切换书签") { toggleBookmark() }
+                richButton("notes", "标记列表") { open(.marks) }
+                richButton("more", "排版阅读菜单") { controls = false; richMenu = true }
                     .accessibilityIdentifier("rich.menu")
             } else {
                 Button { richCommand = .init(action: "step", number: -1) } label: {
@@ -1913,8 +1950,7 @@ struct Reader: View {
                 .accessibilityLabel("上一页")
                 Spacer(minLength: 0)
                 Button { richMenu = true } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12, weight: .medium))
+                    FolioSymbol("more", size: 18, weight: .light)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -1929,7 +1965,7 @@ struct Reader: View {
                 .accessibilityLabel(richTotal > 0 ? "本章第 \(richPage) 页，共 \(richTotal) 页，显示工具栏" : "正在排版")
                 .accessibilityIdentifier("rich.pages")
                 Button { richCommand = .init(action: "step", number: 1) } label: {
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                    FolioSymbol("right", size: 19, weight: .light)
                         .frame(width: 44, height: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
@@ -1946,16 +1982,17 @@ struct Reader: View {
 
     private var richMenuRows: some View {
         VStack(spacing: 0) {
-            richMenuRow("显示原文", "doc.plaintext") { setFormatted(false) }
-            richMenuRow("排版阅读", "textformat.size") { richType = true }
-            richMenuRow("阅读偏好", "gearshape") { open(.settings) }
-            richMenuRow("阅读进度", "gauge.with.dots.needle.33percent") { open(.progress) }
-            richMenuRow("返回书架", "books.vertical") { dismiss() }
+            richMenuRow("显示原文", "file") { setFormatted(false) }
+            richMenuRow("排版阅读", "font") { richType = true }
+            richMenuRow("阅读偏好", "settings") { open(.settings) }
+            richMenuRow("阅读进度", "progress") { open(.progress) }
+            richMenuRow("返回书架", "shelf") { dismiss() }
             if positionBeforeJump != nil {
-                richMenuRow("返回跳转前位置", "arrow.uturn.backward") { returnToPreviousPosition() }
+                richMenuRow("返回跳转前位置", "undo") { returnToPreviousPosition() }
             }
         }
         .padding(.horizontal, FolioDesign.inset)
+        .padding(.bottom, 22)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(FolioQA.isBoard("I2") ? "review.I2" : "rich.menu.rows")
     }
@@ -1967,13 +2004,14 @@ struct Reader: View {
                 action()
             } label: {
                 HStack(spacing: 13) {
-                    Image(systemName: icon).font(.system(size: 18)).frame(width: 22).accessibilityHidden(true)
+                    FolioSymbol(icon, size: 22, weight: .light)
+                        .foregroundStyle(FolioColors.secondaryInk)
                     Text(title).font(.folio(16))
                     Spacer(minLength: 6)
-                    Image(systemName: "chevron.right").font(.system(size: 12)).foregroundStyle(FolioColors.muted)
-                        .accessibilityHidden(true)
+                    FolioSymbol("right", size: 20, weight: .light)
+                        .foregroundStyle(FolioColors.muted)
                 }
-                .frame(minHeight: 64)
+                .frame(minHeight: 65)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1988,13 +2026,20 @@ struct Reader: View {
                     .lineLimit(1).frame(maxWidth: .infinity)
                     .padding(.horizontal, 54)
                     .accessibilityAddTraits(.isHeader)
-                Button { dismiss() } label: { FolioIcon("chevron.left") }.accessibilityLabel("返回书架")
+                Button { dismiss() } label: {
+                    FolioSymbol("left", size: 24, weight: .light)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("返回书架")
+                .offset(x: -13)
             }
+            .offset(y: -6)
             .frame(minHeight: 52)
             FolioDivider()
             ScrollView {
                 ViewThatFits(in: .vertical) {
-                    richFailureMessage.padding(.top, 124)
+                    richFailureMessage.padding(.top, 126)
                     richFailureMessage.padding(.top, 25)
                 }
                 .frame(maxWidth: .infinity)
@@ -2008,8 +2053,7 @@ struct Reader: View {
 
     private var richFailureMessage: some View {
         VStack(spacing: 22) {
-            Image(systemName: "doc.text")
-                .font(.system(size: 29))
+            FolioSymbol("file", size: 36, weight: .light)
                 .foregroundStyle(FolioColors.accent)
                 .frame(width: 74, height: 74)
                 .background(FolioColors.selection, in: Circle())
@@ -2019,9 +2063,11 @@ struct Reader: View {
                 .font(.folio(15))
                 .foregroundStyle(FolioColors.secondaryInk)
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: 305)
                 .fixedSize(horizontal: false, vertical: true)
             Button("显示原文") { setFormatted(false) }
                 .buttonStyle(FolioPrimaryButtonStyle()).frame(maxWidth: 192)
+                .padding(.top, 14)
                 .accessibilityIdentifier(FolioQA.isBoard("I5") ? "review.I5" : "rich.failed.source")
             Button("重试排版") {
                 pendingRichAnchor = position
@@ -2041,7 +2087,12 @@ struct Reader: View {
         return String(format:"#%02x%02x%02x",Int((r*255).rounded()),Int((g*255).rounded()),Int((b*255).rounded()))
     }
     private func richButton(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
-        Button(action:action) { Image(systemName:icon).frame(maxWidth:.infinity,minHeight:44) }.accessibilityLabel(label)
+        Button(action: action) {
+            FolioSymbol(icon, size: 22, weight: .light)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
     }
     private func clearRichSelection() { richSelection=nil;richCommand = .init(action:"clear",number:0) }
     private func handleRichEvent(_ e: RichMarkupView.Event) {
@@ -2109,13 +2160,12 @@ struct Reader: View {
         let label = value.wrappedValue.formatted(.number.precision(.fractionLength(0...2))) + " pt"
         return HStack(spacing: 12) {
             Text(title).font(.folio(15)).frame(minWidth: 74, alignment: .leading)
-            Slider(value: value, in: range, step: step)
-                .tint(FolioColors.accent)
-                .accessibilityLabel(title).accessibilityValue(label)
+            SettingsMetricSlider(title: title, value: value, bounds: range, step: step,
+                                 valueDescription: label, commit: {})
             Text(label).font(.folioNumber(14, .medium)).foregroundStyle(FolioColors.accent)
                 .frame(minWidth: 55, alignment: .trailing)
         }
-        .frame(minHeight: 45)
+        .frame(minHeight: 47)
     }
 
     #if DEBUG && targetEnvironment(simulator)
@@ -2157,7 +2207,8 @@ struct Reader: View {
             }
         case "F4", "F5", "K3", "K6", "L4", "M5": open(.marks)
         case "F6", "J6", "K4":
-            if let note = markIndex.rows.first(where: { $0.mark.kind == .note })?.mark
+            if let note = book.marks.first(where: { $0.id == FolioReviewFixtures.noteID && $0.kind == .note })
+                ?? markIndex.rows.first(where: { $0.mark.kind == .note })?.mark
                 ?? book.marks.first(where: { $0.kind == .note }) {
                 markDraft = MarkDraft(mark: note, existing: true)
             }
@@ -2223,56 +2274,17 @@ private enum ReaderDockSymbol: View {
         }
     }
 
-    var body: some View {
-        Canvas { context, _ in
-            let style = StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round)
-            context.stroke(outline, with: .foreground, style: style)
+    private var name: String {
+        switch self {
+        case .contents: return "toc"
+        case .search: return "search"
+        case .typography: return "font"
+        case .marks: return "mark"
+        case .progress: return "progress"
         }
-        .frame(width: 24, height: 24)
     }
 
-    private var outline: Path {
-        Path { path in
-            func line(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat) {
-                path.move(to: CGPoint(x: x1, y: y1))
-                path.addLine(to: CGPoint(x: x2, y: y2))
-            }
-            switch self {
-            case .contents:
-                path.addRoundedRect(in: CGRect(x: 4, y: 3.5, width: 16, height: 17),
-                                    cornerSize: CGSize(width: 2.6, height: 2.6))
-                line(8.5, 4, 8.5, 20)
-                line(12, 9, 16.5, 9)
-                line(12, 13, 16.5, 13)
-            case .search:
-                path.addEllipse(in: CGRect(x: 4, y: 3.5, width: 13, height: 13))
-                line(15.2, 14.8, 20.3, 20)
-                line(8, 10, 13, 10)
-            case .typography:
-                path.move(to: CGPoint(x: 3.6, y: 17))
-                path.addLine(to: CGPoint(x: 8.7, y: 5))
-                path.addLine(to: CGPoint(x: 13.8, y: 17))
-                line(5.8, 12.1, 11.6, 12.1)
-                line(16.3, 10, 21, 10)
-                line(16.3, 13.5, 21, 13.5)
-                line(16.3, 17, 21, 17)
-            case .marks:
-                path.move(to: CGPoint(x: 6.4, y: 20.5))
-                path.addLine(to: CGPoint(x: 6.4, y: 5.5))
-                path.addQuadCurve(to: CGPoint(x: 8.4, y: 3.5), control: CGPoint(x: 6.4, y: 3.5))
-                path.addLine(to: CGPoint(x: 15.6, y: 3.5))
-                path.addQuadCurve(to: CGPoint(x: 17.6, y: 5.5), control: CGPoint(x: 17.6, y: 3.5))
-                path.addLine(to: CGPoint(x: 17.6, y: 20.5))
-                path.addLine(to: CGPoint(x: 12, y: 16.8))
-                path.closeSubpath()
-                line(9.4, 8.2, 14.6, 8.2)
-            case .progress:
-                path.addArc(center: CGPoint(x: 12, y: 11.5), radius: 7.7,
-                            startAngle: .degrees(145), endAngle: .degrees(395), clockwise: false)
-                line(12, 11.5, 16.1, 7.8)
-                path.addEllipse(in: CGRect(x: 11.5, y: 11, width: 1, height: 1))
-                line(8, 20.5, 16, 20.5)
-            }
-        }
+    var body: some View {
+        FolioSymbol(name, size: 27, weight: .regular)
     }
 }

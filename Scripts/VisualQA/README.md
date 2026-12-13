@@ -48,3 +48,10 @@ python3 Scripts/VisualQA/compare.py --evidence build/folio-shard-downloads \
   --references /path/to/private/figma-reference-pngs \
   --output build/folio-v3-comparison --require-complete
 ```
+
+
+### 小屏和覆盖升级
+
+若当前已安装的设备中没有小屏机型，可将 `--prefer-compact` 与 `--device 'iPhone 17e'` 配合使用。脚本从相同 iOS 运行时中选一个支持的 SE 或 mini 硬件型号；都不可用时保留 iPhone 17e。实际型号、系统和原始截图尺寸以索引为准，不把缩放过的图片当作另一台设备。
+
+`upgrade.py` 只会在 GitHub 托管的 macOS 工作机上运行。它构建固定提交的旧版和候选版本，在一次性私有模拟器设备集中由 2.9 生成含批注和已导入字体的隔离书架，以普通方式启动旧应用，再用相同包标识的 Release 模拟器应用原位安装，连续两次正常冷启动。检查每次进程和书名、数据容器及各文件哈希；不读取开发者原有模拟器或用户书架。2.9 原件、非零进度、自定义逐书排版等更多兼容用例由 `FolioV29CompatibilityTests` 和 `FolioV3DesignCompatibilityTests` 覆盖。

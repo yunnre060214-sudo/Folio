@@ -5,6 +5,8 @@ from pathlib import Path
 import os
 from playwright.sync_api import sync_playwright
 asset = Path(__file__).resolve().parents[2]/"Folio/Reader/Rich/FolioMarkup.html"
+local_typeface = "folio-typeface://design/reading-serif.ttf"
+assert "connect-src 'none'; font-src folio-typeface:;" in asset.read_text(encoding="utf-8")
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.environ.get("FOLIO_CHROMIUM","/usr/bin/chromium"), args=["--no-sandbox","--disable-gpu"])
     page = browser.new_page(viewport={"width":360,"height":470})
@@ -57,7 +59,9 @@ let price = "$x$"
     visible = page.locator("article").inner_text()
     assert "$10 和 $20" in visible and "foo_bar" in visible and r"\UnknownFolioCommand" in visible
     assert page.locator("img").count()==0 and page.locator("a").get_attribute("href")=="https://example.com/a"
-    assert requests==[asset.as_uri()],requests
+    # Chromium has no WKURLSchemeHandler: the exact immutable font address may be
+    # attempted by CSS but must not follow a remote URL or access another local file.
+    assert requests[0] == asset.as_uri() and all(url == local_typeface for url in requests[1:]),requests
     page.evaluate("""() => {let t=document.querySelector('strong span').firstChild; let r=new Range();r.setStart(t,1);r.setEnd(t,3);getSelection().removeAllRanges();getSelection().addRange(r);document.dispatchEvent(new Event('selectionchange'))}""")
     selected=page.evaluate("events.filter(x=>x.kind==='selection'&&x.b>x.a).at(-1)")
     assert source.encode("utf-16-le")[selected["a"]*2:selected["b"]*2].decode("utf-16-le")=="重强"
@@ -85,7 +89,7 @@ let price = "$x$"
     load("![内嵌图片](data:image/png;base64,"+png+")")
     assert page.locator("img").count()==1 and page.locator("img").get_attribute("alt")=="内嵌图片"
     # Safe link/image fallback. No remote subresource was fetched; the only optional image URL was local data.
-    assert all(url==asset.as_uri() or url.startswith("data:image/png;") for url in requests)
+    assert all(url in (asset.as_uri(), local_typeface) or url.startswith("data:image/") for url in requests)
     print("offline DOM verified: blocks, tables, math, code, literals, no external requests, source selection and paging")
     browser.close()
 

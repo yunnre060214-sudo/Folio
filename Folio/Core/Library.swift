@@ -155,6 +155,9 @@ struct ReadingSettings: Codable, Hashable, Sendable {
         style.size = 19
         style.lineSpacing = max(0, 34 - style.font(size: 19).lineHeight)
         style.paragraphSpacing = 15
+        // The paper design separates paragraphs once, even in a TXT with a blank
+        // line between paragraphs. PageSourceMap preserves all source offsets.
+        style.compactBlankLines = true
         style.margin = 25
         return style
     }

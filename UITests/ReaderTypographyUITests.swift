@@ -115,7 +115,7 @@ final class ReaderTypographyUITests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 5))
             let previousValue = try XCTUnwrap(row.value as? String)
             row.tap()
-            XCTAssertTrue(app.navigationBars["翻页"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["settings.turnStyle.slide"].waitForExistence(timeout: 5))
             let done = app.buttons["完成"]
             XCTAssertTrue(done.waitForExistence(timeout: 5))
             for option in expected { XCTAssertTrue(app.buttons[option].exists) }

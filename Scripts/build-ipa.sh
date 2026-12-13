@@ -27,7 +27,21 @@ fi
 xcodebuild -version
 
 version=$(tr -d '[:space:]' < VERSION)
-build_number=${GITHUB_RUN_NUMBER:-1}
+# Simulator and unsigned device binaries must use the same version and build.
+build_number=$(python3 - "$version" <<'PY_VERSION'
+from pathlib import Path
+import re, sys
+project = Path("project.yml").read_text()
+def setting(name):
+    values = re.findall(r'^\s*' + name + r':\s*"([^"]+)"\s*$', project, re.M)
+    if len(values) != 1:
+        raise SystemExit("Missing or ambiguous build setting: " + name)
+    return values[0]
+if setting("MARKETING_VERSION") != sys.argv[1]:
+    raise SystemExit("Update MARKETING_VERSION in project.yml to match VERSION")
+print(setting("CURRENT_PROJECT_VERSION"))
+PY_VERSION
+)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$build_number" =~ ^[0-9]+$ ]]
 python3 -B Scripts/design_fonts.py
 xcodegen generate

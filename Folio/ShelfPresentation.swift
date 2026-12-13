@@ -36,8 +36,8 @@ enum ShelfSort: String, CaseIterable {
         switch self {
         case .recent: "clock"
         case .title: "book"
-        case .progress: "gauge.with.dots.needle.33percent"
-        case .author: "pencil"
+        case .progress: "progress"
+        case .author: "edit"
         }
     }
 
@@ -202,15 +202,16 @@ struct ShelfBookLabel: View {
                             .foregroundStyle(FolioColors.secondaryInk)
                             .lineLimit(2)
                     }
+                    .offset(y: -3)
                     Spacer(minLength: 0)
                 }
-                .padding(.vertical, 7.5)
+                .padding(.vertical, 7)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     cover.aspectRatio(106.0 / 148.0, contentMode: .fit)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(book.title).font(.folio(15, .medium)).lineLimit(1)
-                        Text(book.folioShelfStatus).font(.folioNumber(12))
+                        Text(book.folioShelfStatus).font(.folio(12))
                             .foregroundStyle(FolioColors.secondaryInk).lineLimit(1)
                     }
                     .padding(.trailing, 27)
@@ -257,12 +258,12 @@ struct ShelfBookSummary<Trailing: View>: View {
 }
 
 struct ShelfBookChevron: View {
+    var size: CGFloat = 23
+
     var body: some View {
-        Image(systemName: "chevron.forward")
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(FolioColors.secondaryInk)
-            .padding(.horizontal, 8)
-            .accessibilityHidden(true)
+        FolioSymbol("right", size: size)
+            .foregroundStyle(size == 20 ? FolioColors.muted : FolioColors.secondaryInk)
+            .padding(.trailing, size == 20 ? 0 : 3)
     }
 }
 
@@ -277,7 +278,7 @@ struct ShelfPanelHeader: View {
 
     var body: some View {
         FolioPaperTopBar(title: title,
-                         back: leadingIcon == "chevron.backward" || leadingIcon == "chevron.left",
+                         back: leadingIcon == "left",
                          closeLabel: leadingTitle, leadingIcon: leadingIcon, close: back) {
             FolioPaperTopAction(title: actionTitle, action: action)
                 .disabled(!enabled)
@@ -324,7 +325,7 @@ struct BookMetadataEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ShelfPanelHeader(title: "编辑书籍", leadingIcon: "chevron.backward", leadingTitle: "取消",
+            ShelfPanelHeader(title: "编辑书籍", leadingIcon: "left", leadingTitle: "取消",
                              back: { dismiss() }, actionTitle: "保存", action: commit, enabled: !cleanTitle.isEmpty)
                 .accessibilityIdentifier("review.B5")
             ScrollView {
@@ -333,12 +334,13 @@ struct BookMetadataEditor: View {
                         .frame(width: 106, height: 148)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 51)
-                        .padding(.bottom, 18)
+                        .padding(.bottom, 22)
                     field("书名", text: $title)
                     field("作者", text: $author)
                     Text("修改书架上显示的书名和作者，原文件保持不变。")
                         .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 10)
                     if saveFailed {
                         Text("未保存，可重试。输入的内容仍在。")
                             .font(.folio(14)).foregroundStyle(FolioColors.destructive)

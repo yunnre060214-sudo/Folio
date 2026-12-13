@@ -65,7 +65,7 @@ struct PageGeometry: Hashable, Sendable {
         let headerHeight = numberHeight + gap + titleHeight
         let y = titleOnly ? max(headerTop, (bodyBottom - headerHeight) * 0.40) : headerTop
         let floor = y + headerHeight + clearance
-        let midpoint = fullHeight * (folioChrome ? 0.347 : 0.5) - topInset - (font.lineHeight - font.ascender) / 2 + (settings.topPadding ?? 0)
+        let midpoint = fullHeight * (folioChrome ? 0.339 : 0.5) - topInset - (font.lineHeight - font.ascender) / 2 + (settings.topPadding ?? 0)
         let ideal = short || height < 440 ? floor + (settings.topPadding ?? 0) : midpoint
         return Opening(headerY: y, gap: gap, titleLines: limit,
                        bodyY: min(bodyBottom - font.lineHeight - 4, max(normalBodyTop, ideal, floor)))
@@ -736,9 +736,7 @@ struct PageText: UIViewRepresentable {
     var onSplit: (Int) -> Void
     var beginCrossPageSelection: (NSRange) -> Void
     var selectEndpoint: (NSRange) -> Void
-    var selectionChanged: (NSRange?) -> Void
-    var captureStart: (NSRange, CGRect?) -> Void
-    var reportSelectionBounds: (CGRect?) -> Void
+    var selectionChanged: (NSRange?, CGRect?) -> Void
     var initialReviewRange: NSRange? = nil
 
     private var geometryUsesFolioChrome: Bool { pagination.geometry.folioChrome }
@@ -794,8 +792,7 @@ struct PageText: UIViewRepresentable {
            let local = pagination.displaySelection(on: index, sourceRange: initialReviewRange) {
             textView.becomeFirstResponder()
             textView.selectedRange = local
-            let bounds = Coordinator.selectionBounds(textView)
-            DispatchQueue.main.async { [weak coordinator] in coordinator?.parent.reportSelectionBounds(bounds) }
+            coordinator.textViewDidChangeSelection(textView)
         }
         #endif
     }
@@ -803,6 +800,7 @@ struct PageText: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: PageText
         var didRender = false
+        private var selectionUpdate = 0
         lazy var endpointPress = UILongPressGestureRecognizer(target: self, action: #selector(longPressEndpoint(_:)))
 
         init(parent: PageText) { self.parent = parent }
@@ -813,8 +811,8 @@ struct PageText: UIViewRepresentable {
             if parent.selectingAcrossPages {
                 parent.selectEndpoint(range)
             } else {
-                // Keep native handles and edit menu, but do not rely on iOS showing the
-                // edit menu for a stationary press at a line edge.
+                // UIKit owns the handles. Start the opaque strip synchronously so the
+                // page-tracking gesture cannot mistake this hold for reading navigation.
                 let text = view.textView
                 let existing = text.selectedRange
                 let start = existing.length > 0 && NSLocationInRange(range.location, existing) ? existing : range
@@ -822,7 +820,9 @@ struct PageText: UIViewRepresentable {
                     text.becomeFirstResponder()
                     text.selectedRange = start
                 }
-                parent.captureStart(start, Self.selectionBounds(text))
+                if let selected = Self.validSelection(start, in: text) {
+                    parent.selectionChanged(selected, Self.selectionBounds(text))
+                }
             }
         }
 
@@ -832,14 +832,32 @@ struct PageText: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            let selected: NSRange? = textView.selectedRange.length > 0 ? textView.selectedRange : nil
-            let bounds = Self.selectionBounds(textView)
+            enqueueSelection(from: textView)
+        }
+
+        private func enqueueSelection(from textView: UITextView, menuRange: NSRange? = nil) {
+            // UIKit may emit several callbacks for the same selection, including while
+            // updating a UIViewRepresentable. Publish one live result on the next turn.
+            selectionUpdate &+= 1
+            let update = selectionUpdate
             let epoch = parent.selectionEpoch
-            DispatchQueue.main.async {
-                guard epoch == self.parent.selectionEpoch else { return }
-                self.parent.selectionChanged(selected)
-                self.parent.reportSelectionBounds(bounds)
+            let layout = parent.pagination.id
+            let page = parent.index
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView, update == self.selectionUpdate,
+                      epoch == self.parent.selectionEpoch, layout == self.parent.pagination.id,
+                      page == self.parent.index, !self.parent.selectingAcrossPages else { return }
+                let selected = Self.validSelection(textView.selectedRange, in: textView)
+                    ?? menuRange.flatMap { Self.validSelection($0, in: textView) }
+                self.parent.selectionChanged(selected, selected == nil ? nil : Self.selectionBounds(textView))
             }
+        }
+
+        private static func validSelection(_ range: NSRange, in textView: UITextView) -> NSRange? {
+            guard let text = textView.attributedText, range.location != NSNotFound, range.location >= 0,
+                  range.length > 0, range.location < text.length,
+                  range.length <= text.length - range.location else { return nil }
+            return range
         }
 
         static func selectionBounds(_ textView: UITextView) -> CGRect? {
@@ -858,17 +876,21 @@ struct PageText: UIViewRepresentable {
         @available(iOS 26.0, *)
         func textView(_ textView: UITextView, editMenuForTextInRanges ranges: [NSValue],
                       suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let range = ranges.first?.rangeValue else { return nil }
+            let range = ranges.lazy.map(\.rangeValue).first { Self.validSelection($0, in: textView) != nil }
+            guard let range else { return parent.geometryUsesFolioChrome ? UIMenu(children: []) : nil }
             return menu(for: range, in: textView, suggestedActions: suggestedActions)
         }
 
         private func menu(for range: NSRange, in textView: UITextView,
                           suggestedActions: [UIMenuElement]) -> UIMenu? {
-            // Folio renders its own opaque edit strip; UIKit still owns the handles and cursor.
-            if parent.geometryUsesFolioChrome { return UIMenu(children: []) }
-            guard range.length > 0, range.location != NSNotFound else { return nil }
-            guard let text = textView.attributedText, range.location >= 0, range.location <= text.length,
-                  range.length <= text.length - range.location else { return nil }
+            let validated = Self.validSelection(range, in: textView)
+            if parent.geometryUsesFolioChrome {
+                // Even when UIKit only asks for a menu (e.g. VoiceOver), route a valid
+                // range to Folio. Suppress the system menu even for an empty caret.
+                if let validated { enqueueSelection(from: textView, menuRange: validated) }
+                return UIMenu(children: [])
+            }
+            guard let range = validated else { return nil }
             var actions: [UIMenuElement] = [
                 UIAction(title: "划线", image: UIImage(systemName: ReadingMark.Kind.highlight.icon)) { _ in
                     self.parent.onMark(.highlight, range)

@@ -43,6 +43,7 @@ struct ProgressPanel: View {
                         chapterLabel(chapter)
                     }
                 }
+                .padding(.top, 12)
                 VStack(spacing: 2) {
                     ProgressScrubber(value: $fraction)
                         .frame(height: 44)
@@ -55,13 +56,14 @@ struct ProgressPanel: View {
                     .foregroundStyle(FolioColors.secondaryInk)
                     .accessibilityHidden(true)
                 }
+                .padding(.top, 10)
                 Button("跳转到此处") { jump(target) }
                     .buttonStyle(FolioPrimaryButtonStyle())
                     .disabled(target == progress.aligned(currentOffset))
-                    .padding(.top, 22)
+                    .padding(.top, 31)
             }
             .padding(.horizontal, FolioDesign.inset)
-            .padding(.top, 15)
+            .padding(.top, 20)
             .padding(.bottom, 16)
         }
         .foregroundStyle(FolioColors.ink)

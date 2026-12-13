@@ -83,6 +83,51 @@ final class FormattedReadingTests: XCTestCase {
         XCTAssertEqual(observed as? [String],["引用","A|B","# 原样保留 $x$","1","1"])
         withExtendedLifetime(delegate) {}
     }
+    func testBundledTypefaceAllowsOnlyOneImmutableGETResource() throws {
+        let allowed = try XCTUnwrap(URL(string: FolioMarkupTypeface.address))
+        XCTAssertTrue(FolioMarkupTypeface.accepts(URLRequest(url: allowed)))
+        var method = URLRequest(url: allowed)
+        method.httpMethod = "POST"
+        XCTAssertFalse(FolioMarkupTypeface.accepts(method))
+        for raw in [
+            "folio-typeface://design/other.ttf", FolioMarkupTypeface.address + "?variant=2",
+            FolioMarkupTypeface.address + "#other", "folio-typeface://other/reading-serif.ttf",
+            "folio-typeface://design/%72eading-serif.ttf", "folio-typeface://design/a/../reading-serif.ttf",
+            "https://example.org/reading-serif.ttf", "file:///tmp/reading-serif.ttf",
+        ] {
+            XCTAssertFalse(FolioMarkupTypeface.accepts(URLRequest(url: try XCTUnwrap(URL(string: raw)))), raw)
+        }
+    }
+
+    @MainActor
+    func testBundledSerifLoadsInOpaqueWebKitButOtherFontSourcesAreBlocked() async throws {
+        let file = try XCTUnwrap(Bundle.main.url(forResource: "FolioMarkup", withExtension: "html"))
+        let html = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(html.contains("default-src 'none'"))
+        XCTAssertTrue(html.contains("connect-src 'none'; font-src folio-typeface:;"))
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(FolioMarkupTypeface(), forURLScheme: FolioMarkupTypeface.scheme)
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 402, height: 620), configuration: config)
+        let wait = expectation(description: "Bundled HTML loaded")
+        let delegate = Loaded(wait)
+        view.navigationDelegate = delegate
+        view.loadHTMLString(html, baseURL: nil)
+        await fulfillment(of: [wait], timeout: 20)
+        let flags = try await view.callAsyncJavaScript("""
+        const loaded = await document.fonts.load('500 19px "Folio Reading Serif"', '阅读');
+        async function probe(url) {
+            const restricted = new FontFace('UnapprovedFace', 'url(' + url + ')');
+            try { await restricted.load(); return true; } catch { return false; }
+        }
+        return [loaded.length === 1 && loaded[0].status === 'loaded',
+                await probe('folio-typeface://design/not-allowed.ttf'),
+                await probe('https://example.org/not-allowed.ttf')];
+        """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(flags as? [Bool], [true, false, false])
+        withExtendedLifetime(delegate) {}
+    }
+
     @MainActor private final class Loaded: NSObject,WKNavigationDelegate {
         let done:XCTestExpectation
         init(_ e:XCTestExpectation){done=e}

@@ -50,6 +50,26 @@ def select_devices(phones, selectors):
     return selected
 
 
+def compact_reference(phone, runtimes):
+    """Prefer a small-screen hardware type supported by the selected runtime.
+
+    simctl list devices omits models for which no simulator is preallocated. This
+    only chooses a hardware definition; run_suite boots a new UUID, as usual.
+    """
+    match = next((runtime for runtime in runtimes if runtime["identifier"] == phone["runtime"]
+                  and runtime.get("isAvailable", True)), None)
+    if match is None:
+        raise ValueError("Reference simulator runtime is no longer available")
+    supported = {model["identifier"]: model for model in match.get("supportedDeviceTypes", [])}
+    for model in ("iPhone-SE-3rd-generation", "iPhone-SE-2nd-generation", "iPhone-13-mini", "iPhone-12-mini"):
+        key = "com.apple.CoreSimulator.SimDeviceType." + model
+        if key in supported and supported[key].get("name", "").startswith("iPhone"):
+            return {"deviceTypeIdentifier": key, "name": supported[key]["name"], "runtime": phone["runtime"]}
+    if phone["name"] != "iPhone 17e":
+        raise ValueError("No supported compact device; select iPhone 17e as the smaller fallback")
+    return phone
+
+
 def pixel_size(data):
     if len(data) < 45 or not data.startswith(PNG_HEADER) or not data.endswith(PNG_END):
         raise ValueError("Expected a complete PNG from XCTest.")
@@ -233,6 +253,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-devices", action="store_true", help="List available reference iPhones")
     parser.add_argument("--device", action="append", help="Installed iPhone name or UDID, repeat for each size")
+    parser.add_argument("--prefer-compact", action="store_true",
+                        help="Use a supported SE/mini or the selected iPhone 17e if unavailable")
     parser.add_argument("--appearance", choices=["light", "dark", "both"], default="both")
     parser.add_argument("--output", type=Path, help="New output directory (must not already exist)")
     parser.add_argument("--suite", choices=["legacy", "figma"], default="legacy",
@@ -251,6 +273,12 @@ def main():
                 print(f"{phone['name']} | {phone['runtime'].rsplit('.', 1)[-1]} | {phone['udid']}")
             return 0 if phones else 1
         selected = select_devices(phones, args.device)
+        if args.prefer_compact:
+            if len(selected) != 1:
+                raise ValueError("Use exactly one runtime reference when selecting compact hardware")
+            runtimes = json.loads(run("xcrun", "simctl", "list", "runtimes", "-j", capture=True))
+            selected = [compact_reference(selected[0], runtimes["runtimes"])]
+            print("Compact simulator selected:", selected[0]["name"], selected[0]["runtime"], flush=True)
         appearances = ["light", "dark"] if args.appearance == "both" else [args.appearance]
         states = choose_states(args.suite, args.shard, args.board)
         run_suite(selected, appearances, args.output.resolve(), states, args.suite, args.shard)

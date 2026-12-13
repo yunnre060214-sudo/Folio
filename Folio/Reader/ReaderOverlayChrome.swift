@@ -102,33 +102,43 @@ struct ReaderInlineTray<Content: View>: View {
 struct ReaderPill: View {
     let text: String
     var spinning = false
+    var minimumWidth: CGFloat? = nil
+    var statusIdentifier: String? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 9) {
             if spinning {
-                ProgressView().tint(FolioColors.onAccent).controlSize(.small).accessibilityHidden(true)
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+                    let angle = context.date.timeIntervalSinceReferenceDate
+                        .truncatingRemainder(dividingBy: 1.15) / 1.15 * 360
+                    FolioSymbol("refresh", size: 22, weight: .light)
+                        .rotationEffect(.degrees(reduceMotion ? 0 : angle))
+                }
             }
             Text(text).font(.folio(15, .medium))
+                .accessibilityLabel(spinning ? "正在排版" : text)
+                .accessibilityIdentifier(statusIdentifier ?? "")
         }
         .padding(.horizontal, 25)
-        .frame(minHeight: 46)
+        .frame(minWidth: minimumWidth, minHeight: 46)
         .foregroundStyle(FolioColors.onAccent)
         .background(FolioColors.ink, in: Capsule())
-        .accessibilityElement(children: .combine)
     }
 }
 
 struct ReaderTransientLayoutPill: View {
     @State private var visible = false
     var body: some View {
-        Group {
+        ZStack {
+            Color.clear.frame(width: 158, height: 46)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
             if visible {
-                ReaderPill(text: "正在排版…", spinning: true)
-                    .accessibilityLabel("正在排版")
-                    .accessibilityIdentifier(FolioQA.isBoard("M6") ? "review.M6" : "reader.layout.wait")
+                ReaderPill(text: "正在排版…", spinning: true, minimumWidth: 158,
+                           statusIdentifier: FolioQA.isBoard("M6") ? "review.M6" : "reader.layout.wait")
             }
         }
-        .allowsHitTesting(false)
         .task {
             do { try await Task.sleep(for: .milliseconds(350)) }
             catch { return }

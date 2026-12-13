@@ -4,6 +4,8 @@ import UIKit
 struct ImportedFontsPanel: View {
     var initialFailure: String?
     var didImport: ((FontFace) -> Void)?
+    var close: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var library: Library
     @Environment(\.folioOptions) private var options
     @State private var deletionError: String?
@@ -22,14 +24,12 @@ struct ImportedFontsPanel: View {
         }
         .foregroundStyle(FolioColors.ink)
         .background(FolioColors.paper)
-        .folioPanelTitle("已导入字体")
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                if importFailure == nil {
-                    Button("导入") { importing = true }
-                } else {
-                    Button("完成") { importFailure = nil }
-                }
+        .settingsPageHeader("已导入字体", closeID: close == nil ? nil : "fonts.manage.done",
+                            close: { if let close { close() } else { dismiss() } }) {
+            if importFailure == nil {
+                FolioPaperTopAction(title: "导入") { importing = true }
+            } else {
+                FolioPaperTopAction(title: "完成") { importFailure = nil }
             }
         }
         .tint(FolioColors.accent)
@@ -37,11 +37,7 @@ struct ImportedFontsPanel: View {
             FontDisplayNameEditor(font: font, remove: { confirmRemoval(font) })
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: SettingsFontImport.formats, onCompletion: handleImport)
-        .alert("字体删除失败", isPresented: Binding(
-            get: { deletionError != nil }, set: { if !$0 { deletionError = nil } }
-        )) {
-            Button("好", role: .cancel) { deletionError = nil }
-        } message: { Text(deletionError ?? "") }
+        .folioNotice("字体删除失败", message: $deletionError)
         .onAppear {
             guard !initialized else { return }
             initialized = true
@@ -53,7 +49,6 @@ struct ImportedFontsPanel: View {
     private var fontList: some View {
         List {
             VStack(alignment: .leading, spacing: 0) {
-                FolioDivider()
                 SettingsFontSample().padding(.top, 24).padding(.bottom, 36)
                     .settingsReviewAnchor("G5")
                 SettingsSectionHeading(title: "本机字体", value: "\(library.fonts.count) 款")
@@ -125,9 +120,8 @@ struct ImportedFontsPanel: View {
                     .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
             }
             Spacer(minLength: 8)
-            Image(systemName: "chevron.right")
-                .font(.folio(11)).foregroundStyle(FolioColors.secondaryInk)
-                .accessibilityHidden(true)
+            FolioSymbol("right", size: 21)
+                .foregroundStyle(FolioColors.muted)
         }
         .frame(minHeight: 92)
         .padding(.vertical, 2)
@@ -137,9 +131,7 @@ struct ImportedFontsPanel: View {
     private func failurePage(_ detail: String) -> some View {
         ScrollView {
             VStack(spacing: 0) {
-                FolioDivider()
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.folio(28)).foregroundStyle(FolioColors.accent)
+                FolioSymbol("warning", size: 36).foregroundStyle(FolioColors.accent)
                     .frame(width: 74, height: 74)
                     .background(FolioColors.selection, in: Circle())
                     .accessibilityHidden(true)
@@ -155,12 +147,12 @@ struct ImportedFontsPanel: View {
                     .foregroundStyle(FolioColors.secondaryInk)
                     .lineSpacing(4)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 26)
                     .padding(.top, 18)
                 Button("重新选择") { importing = true }
                     .buttonStyle(FolioPrimaryButtonStyle())
                     .frame(maxWidth: 192)
-                    .padding(.top, 30)
+                    .padding(.top, 36)
             }
             .padding(.horizontal, FolioDesign.inset)
             .padding(.bottom, 24)
@@ -213,7 +205,6 @@ private struct FontDisplayNameEditor: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                FolioDivider()
                 SettingsFontSample(typeface: font.name)
                     .padding(.top, 24)
                     .padding(.bottom, 26)
@@ -266,8 +257,9 @@ private struct FontDisplayNameEditor: View {
         }
         .foregroundStyle(FolioColors.ink)
         .background(FolioColors.paper)
-        .folioPanelTitle("字体详情")
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("保存") { save(draft) } } }
+        .settingsPageHeader("字体详情", close: { dismiss() }) {
+            FolioPaperTopAction(title: "保存") { save(draft) }
+        }
         .onAppear {
             guard !loaded else { return }
             draft = library.fontAliases[font.aliasKey] ?? ""
@@ -291,6 +283,7 @@ struct FontRolesPage: View {
     let settings: ReadingSettings
     let manageFonts: () -> Void
     var close: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var library: Library
     @ScaledMetric(relativeTo: .title2) private var displaySize = 28.0
     @ScaledMetric(relativeTo: .body) private var titleSize = 16.0
@@ -299,17 +292,17 @@ struct FontRolesPage: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                FolioDivider()
                 specimen("章号、章名与书架字标", example: "第一章　章标题",
                          face: Font(library.editorialFaces.font(.display, size: displaySize)),
-                         detail: "优先使用已导入的方正大标宋_GBK，缺少时回退到系统衬线字体。")
+                         detail: "优先使用已导入的方正大标宋_GBK。未导入时，章标题用思源宋体，书架字标用 Newsreader。")
+                    .padding(.top, 6)
                     .settingsReviewAnchor("L2")
                 FolioDivider()
                 specimen("运行页眉", example: "书名　·　当前章节",
                          face: Font(library.editorialFaces.font(.runningTitle, size: titleSize)),
                          detail: "优先使用方正小标宋_GBK。修改正文字体不会改变页眉。")
                 FolioDivider()
-                specimen("正文", example: "船离开码头的时候，天还没有亮。",
+                specimen("正文", example: "这行文字预览当前的正文字体。",
                          face: Font(settings.font(size: bodySize)), detail: "正文使用排版面板里选定的字体。")
                 FolioDivider()
                 DisclosureGroup("查看本机实际字体") {
@@ -339,14 +332,8 @@ struct FontRolesPage: View {
         }
         .foregroundStyle(FolioColors.ink)
         .background(FolioColors.paper)
-        .folioPanelTitle("字体分工与替代")
-        .toolbar {
-            if let close {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(action: close) { Image(systemName: "chevron.left") }
-                        .accessibilityLabel("返回排版")
-                }
-            }
+        .settingsPageHeader("字体分工与替代", close: { if let close { close() } else { dismiss() } }) {
+            EmptyView()
         }
     }
 
@@ -354,7 +341,7 @@ struct FontRolesPage: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsSectionHeading(title: title)
             Text(example).font(face)
-                .padding(.top, 29).padding(.bottom, 24)
+                .padding(.top, 31).padding(.bottom, 27)
             Text(detail).font(.folio(14)).foregroundStyle(FolioColors.secondaryInk).lineSpacing(4)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

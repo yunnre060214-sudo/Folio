@@ -63,10 +63,32 @@ extension View {
 
     func folioModalOverlay<Panel: View>(
         isPresented: Binding<Bool>, title: String, closeTitle: String? = "关闭",
-        onClose: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Panel
+        onClose: (() -> Void)? = nil, onCloseButton: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping () -> Panel
     ) -> some View {
         modifier(FolioOverlay(isPresented: isPresented, title: title, titleID: nil,
-                              closeTitle: closeTitle, onClose: onClose, panel: content))
+                              closeTitle: closeTitle, onClose: onClose, onCloseButton: onCloseButton, panel: content))
+    }
+
+    /// Non-destructive errors use the same opaque surface as other Folio actions.
+    /// A modal always remains visible until its own error has been acknowledged.
+    func folioNotice(_ title: String, message: Binding<String?>) -> some View {
+        folioModalOverlay(isPresented: Binding(get: { message.wrappedValue != nil },
+                                                set: { if !$0 { message.wrappedValue = nil } }),
+                          title: title, closeTitle: nil) {
+            VStack(alignment: .leading, spacing: 24) {
+                Text(message.wrappedValue ?? "")
+                    .font(.folio(15))
+                    .foregroundStyle(FolioColors.secondaryInk)
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("好") { message.wrappedValue = nil }
+                    .buttonStyle(FolioPrimaryButtonStyle())
+                    .accessibilityIdentifier("folio.notice.done")
+            }
+            .padding(.horizontal, FolioDesign.inset)
+            .padding(.bottom, 12)
+        }
     }
 
     func folioConfirmation(
@@ -75,7 +97,7 @@ extension View {
         onCancel: (() -> Void)? = nil, action: @escaping () -> Void
     ) -> some View {
         modifier(FolioOverlay(isPresented: isPresented, title: title, titleID: confirmationTitleID,
-                              closeTitle: nil, onClose: onCancel) {
+                              closeTitle: nil, onClose: onCancel, onCloseButton: nil) {
             FolioConfirmActions(detail: detail, confirm: confirm, cancel: cancel, destructive: destructive,
                                 confirmAction: {
                 // Call first so an item-backed binding still contains the original selection.
@@ -95,6 +117,7 @@ private struct FolioOverlay<Panel: View>: ViewModifier {
     let titleID: String?
     let closeTitle: String?
     let onClose: (() -> Void)?
+    let onCloseButton: (() -> Void)?
     let panel: () -> Panel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -104,11 +127,19 @@ private struct FolioOverlay<Panel: View>: ViewModifier {
             .accessibilityHidden(isPresented)
             .overlay {
                 if isPresented {
-                    FolioBottomSheet(title: title, titleID: titleID, closeTitle: closeTitle, close: dismiss, panel: panel)
+                    FolioBottomSheet(title: title, titleID: titleID, closeTitle: closeTitle,
+                                     close: dismiss, headerAction: headerAction, panel: panel)
                         .transition(.opacity)
                 }
             }
             .animation(reduceMotion ? nil : FolioDesign.chromeAnimation, value: isPresented)
+    }
+
+    private func headerAction() {
+        guard isPresented else { return }
+        guard let onCloseButton else { dismiss(); return }
+        isPresented = false
+        onCloseButton()
     }
 
     private func dismiss() {
@@ -163,6 +194,7 @@ private struct FolioBottomSheet<Panel: View>: View {
     let titleID: String?
     let closeTitle: String?
     let close: () -> Void
+    var headerAction: (() -> Void)? = nil
     @ViewBuilder let panel: () -> Panel
     @AccessibilityFocusState private var focusedHeading: Bool
 
@@ -210,16 +242,19 @@ private struct FolioBottomSheet<Panel: View>: View {
                         .accessibilityFocused($focusedHeading)
                     Spacer(minLength: 0)
                     if let closeTitle {
-                        Button(closeTitle, action: close)
-                            .buttonStyle(.plain)
-                            .font(.folio(15, .medium))
-                            .foregroundStyle(FolioColors.accent)
-                            .frame(minWidth: 60, minHeight: FolioDesign.tapTarget)
-                            .accessibilityIdentifier("folio.options.cancel")
+                        Button(action: headerAction ?? close) {
+                            Text(closeTitle)
+                                .font(.folio(15, .medium))
+                                .foregroundStyle(FolioColors.accent)
+                                .frame(minWidth: 60, minHeight: FolioDesign.tapTarget)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("folio.options.cancel")
                     }
                 }
                 .padding(.leading, FolioDesign.inset)
-                .padding(.trailing, closeTitle == nil ? FolioDesign.inset : 22)
+                .padding(.trailing, FolioDesign.inset)
                 .frame(minHeight: 44)
             }
             .padding(.bottom, 15)
@@ -273,11 +308,28 @@ private struct FolioChoiceList: View {
     let request: FolioOptionRequest
     let choose: (FolioChoice) -> Void
 
+    // Two-line choices and navigational action sheets need more clearance than
+    // inline selections. ViewThatFits above keeps the entire list scrollable.
+    private var allWithDetail: Bool {
+        !request.choices.isEmpty && request.choices.allSatisfy { $0.subtitle != nil }
+    }
+
+    private var isActionList: Bool {
+        !request.choices.isEmpty && request.choices.allSatisfy(\.showsDisclosure)
+    }
+
+    private var lowerInset: CGFloat {
+        if allWithDetail { return 13 }
+        guard isActionList else { return 0 }
+        if request.choices.count > 2 { return 28 }
+        return request.detail == nil ? 38 : 32
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let detail = request.detail {
                 Text(detail).font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
-                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
+                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, isActionList ? 24 : 12)
             }
             ForEach(Array(request.choices.enumerated()), id: \.offset) { _, choice in
                 Button { choose(choice) } label: {
@@ -291,17 +343,17 @@ private struct FolioChoiceList: View {
             }
         }
         .padding(.horizontal, FolioDesign.inset)
+        .padding(.bottom, lowerInset)
     }
 
     private func row(_ choice: FolioChoice) -> some View {
         let color = choice.isDestructive ? FolioColors.destructive :
             (choice.isSelected ? FolioColors.accent : FolioColors.ink)
-        let subtitles = request.choices.allSatisfy { $0.subtitle != nil }
-        let height: CGFloat = subtitles ? 79 : (choice.subtitle == nil ? 58 : 65)
+        let roomy = choice.subtitle != nil || (isActionList && request.choices.count > 2)
+        let height: CGFloat = allWithDetail ? 79 : (roomy ? 65 : 58)
         return HStack(spacing: 14) {
             if let icon = choice.icon {
-                Image(systemName: icon)
-                    .font(.system(size: 17, weight: .regular))
+                FolioSymbol(icon, size: 22)
                     .foregroundStyle(choice.isSelected || choice.isDestructive ? color : FolioColors.secondaryInk)
                     .frame(width: 22)
                     .accessibilityHidden(true)
@@ -313,13 +365,14 @@ private struct FolioChoiceList: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, allWithDetail ? 16 : 0)
             Spacer(minLength: 0)
             if choice.isSelected {
-                Image(systemName: "checkmark").font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(FolioColors.accent).frame(width: 22).accessibilityHidden(true)
+                FolioSymbol("check", size: 24, weight: .regular)
+                    .foregroundStyle(FolioColors.accent).padding(.trailing, 5)
             } else if choice.showsDisclosure {
-                Image(systemName: "chevron.right").font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(FolioColors.muted).frame(width: 18).accessibilityHidden(true)
+                FolioSymbol("right", size: 20)
+                    .foregroundStyle(FolioColors.muted)
             }
         }
         .multilineTextAlignment(.leading)

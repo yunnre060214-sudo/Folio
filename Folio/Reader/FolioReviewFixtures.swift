@@ -40,6 +40,13 @@ import UIKit
 
         if !["B6", "C1", "C2", "C3", "C5", "C6"].contains(board) {
             let seawind = seawindDocument(board: board)
+            if ["E2", "E3"].contains(board) {
+                let parsed = try TextImport.scanChapters(in: seawind.text)
+                precondition(seawind.chapters.count == 32 && parsed.chapters.count == 34
+                             && parsed.report.numberingCount == 1 && parsed.report.duplicateCount == 1
+                             && parsed.report.warnings.count == 2,
+                             "Rescan fixture did not produce 34 chapters and one gap plus one duplicate: \(parsed.report.warnings)")
+            }
             let md = markdownDocument()
             let items: [(String, String, String, BookFormat, BookDocument, Double)] = [
                 (primaryBookID, "海风来信", "沈岚", .txt, seawind, 0.42),
@@ -57,13 +64,21 @@ import UIKit
                                 position: Int(Double(max(0, doc.text.utf16.count - 1)) * fraction))
                 book.opened = Date(timeIntervalSince1970: 1_780_000_000 - Double(index * 86_400))
                 book.readerOpened = fraction > 0
+                if fraction == 1 {
+                    // Complete coverage, not just a cursor at the final character, signals 已读.
+                    var full = ChapterReadCoverage()
+                    full.insert(.init(start: 0, end: book.length))
+                    book.chapterReadCoverage = full
+                }
                 var storedDocument = doc
                 if index == 0 {
                     book.position = board == "I6" ? doc.chapters[activeChapter].start : doc.chapters[activeChapter].bodyStart
                     var coverage = ChapterReadCoverage()
                     coverage.insert(.init(start: 0, end: doc.chapters[activeChapter].start))
                     book.chapterReadCoverage = coverage
-                    if ["D5", "F4", "F5", "F6", "J6", "K4", "K6", "L4", "M5"].contains(board) { book.marks = marks(in: doc) }
+                    if ["C4", "D5", "F4", "F5", "F6", "J6", "K4", "K6", "L4", "M5"].contains(board) {
+                        book.marks = marks(in: doc, board: board)
+                    }
                     if board == "D3" { book.returnPosition = doc.chapters[activeChapter - 1].bodyStart }
                     if board == "J3" {
                         var local = typography
@@ -71,13 +86,16 @@ import UIKit
                         book.typography = local
                     }
                     if board == "J2" {
-                        let original = try matchingSource()
+                        let original = try importSource(revised: false)
                         storedDocument = try BookLoader.prepare(original).item.document
                         book.sourceDigest = original.digest
                         book.length = storedDocument.text.utf16.count
-                        book.position = storedDocument.chapters.first?.bodyStart ?? 0
-                        book.marks = []
-                        book.chapterReadCoverage = nil
+                        let opening = storedDocument.chapters.first { $0.number == "第十二章" }
+                        book.position = opening?.bodyStart ?? 0
+                        book.marks = marks(in: storedDocument, board: "C4")
+                        var oldCoverage = ChapterReadCoverage()
+                        if let opening { oldCoverage.insert(.init(start: 0, end: opening.start)) }
+                        book.chapterReadCoverage = oldCoverage
                         let folder = root.appendingPathComponent("Originals").appendingPathComponent(id)
                         try files.createDirectory(at: folder, withIntermediateDirectories: true)
                         try original.data.write(to: folder.appendingPathComponent(original.filename))
@@ -96,7 +114,9 @@ import UIKit
                         plain.fontName = ReadingSettings.systemFontName
                         plain.size = 17
                         plain.indent = .none
-                        plain.paragraphSpacing = 12
+                        plain.paragraphSpacing = 0
+                        plain.lineSpacing = 8
+                        plain.topPadding = 16
                         book.typography = plain
                     }
                 }
@@ -156,35 +176,60 @@ import UIKit
         "二十五", "二十六", "二十七", "二十八", "二十九", "三十", "三十一", "三十二",
     ]
 
-    private static func seawindDocument(board: String) -> BookDocument {
-        let prose = "潮水涨上堤岸，纸上的字迹渐渐有了微光。我们穿过寂静的长街，把封好的信留在了门边。\n"
+    private enum ImportEdition: Equatable { case original, revised }
+
+    private static func seawindDocument(board: String, edition: ImportEdition? = nil) -> BookDocument {
+        let prose = "潮水涨上堤岸，纸上的字迹渐渐有了微光。我们穿过寂静的长街，把封好的信留在了门边。"
+        let longParagraph = String(repeating: prose, count: 5) + "\n"
+        let isRescan = ["E2", "E3"].contains(board)
+        let recognizeDiagnostics = isRescan || edition != nil
+        let recognizeVolumes = isRescan || edition == .revised
+        let showSavedVolume = ["A4", "D1", "E1", "E5", "E6", "L3"].contains(board)
         var source = ""
+        if edition != nil { source.reserveCapacity(1_800_000) }
         var offset = 0
         var chapters: [Chapter] = []
         for (index, title) in chapterTitles.enumerated() {
-            let number = "第" + numberWords[index] + "章"
-            let rawNumber = board == "E3" && index == 19 ? "第二十一章" : number
-            let heading = rawNumber + "  " + title + "\n\n"
+            let volume = showSavedVolume && index == 6
+            let number = volume ? "第二卷" : "第" + numberWords[index] + "章"
+            let storedTitle = volume ? "沿岸的灯火" : title
+            // The 2.9 fixture's saved directory keeps chapter 7, but its updated source
+            // heading is a bare title. Two explicit volumes and a duplicate chapter with
+            // real prose yield a 32 -> 34 rescan and exactly two genuine diagnostics.
+            let rawHeading = recognizeDiagnostics && index == 6 ? "山色小记，随笔。"
+                : number + "  " + storedTitle
+            let volumePrelude: String
+            switch index {
+            case 0 where recognizeVolumes: volumePrelude = "第一卷  来信\n\n晚灯初亮时，收信人回到了岸边。\n\n"
+            case 8 where recognizeVolumes: volumePrelude = "第二卷  沿岸的灯火\n\n沿岸的小路通向雾中的旧码头。\n\n"
+            default: volumePrelude = ""
+            }
+            let heading = volumePrelude + rawHeading + "\n\n"
             var body: String
             switch index {
             case 0:
                 body = "那年夏天，江上的雾散得格外晚。码头的时钟停在了五点一刻。"
             case 1:
-                body = "整个港口只剩下钟表店还亮着灯。"
+                body = "整条街一间间关上了门。只剩河对岸的窗口还亮着。"
             case 2:
                 body = "那只船在同一片海上走了二十七年。"
+            case 8:
+                body = "整个港口只剩下钟表店还亮着灯。"
             case 11:
-                body = story + "\n\n渡口在旧地图上仍很清楚。"
+                body = story.replacingOccurrences(of: "\n\n", with: "\n") + "\n渡口在旧地图上仍很清楚。"
             case 18:
                 body = "我们沿江走了很久，终于在旧渡口附近找到那块路牌。"
-                if board == "E3" { body = "\n第十九章  渡口旧事\n\n" + body }
             case 27:
                 body = "一只白鸟掠过渡口，在船尾留下一圈细小的涟漪。"
             default:
                 body = "江风沿着堤岸吹来，远处的窗子已经亮了。"
             }
             let filler: Int
-            if board == "D4" {
+            if edition != nil {
+                // 1.8 MB of real UTF-8 text. Keep even the merged sixth/seventh
+                // chapter below the real scanner's continuation threshold.
+                filler = [5, 6].contains(index) ? 44 : 94
+            } else if board == "D4" {
                 // The real 56.8% seek coordinate falls inside chapter 19 in this document.
                 switch index {
                 case ..<activeChapter: filler = 24
@@ -196,9 +241,13 @@ import UIKit
             } else {
                 filler = index < activeChapter ? 24 : (index == activeChapter ? 60 : (index < 24 ? 15 : 14))
             }
-            body += "\n\n" + String(repeating: prose, count: filler) + "\n"
+            let paragraph = edition == nil ? prose + "\n" : longParagraph
+            body += "\n\n" + String(repeating: paragraph, count: filler) + "\n"
+            if recognizeDiagnostics && index == 18 {
+                body += "第十九章  渡口旧事\n\n他把旧信和刚写完的便笺分别收进了木盒。两份笔记的日期不同，纸面都有干涸的水痕。\n\n"
+            }
             chapters.append(Chapter(start: offset, bodyStart: offset + heading.utf16.count,
-                                    number: number, title: title, opensPage: index != activeChapter || board == "I6"))
+                                    number: number, title: storedTitle, opensPage: index != activeChapter || board == "I6"))
             let section = heading + body
             source += section
             offset += section.utf16.count
@@ -236,7 +285,7 @@ import UIKit
                      chapters: [Chapter(start: 0, bodyStart: 0, number: "第一章", title: title, opensPage: true)])
     }
 
-    private static func marks(in doc: BookDocument) -> [ReadingMark] {
+    private static func marks(in doc: BookDocument, board: String) -> [ReadingMark] {
         let source = doc.text as NSString
         func anchor(_ quote: String, kind: ReadingMark.Kind, id: UUID, note: String = "") -> ReadingMark? {
             let range = source.range(of: quote)
@@ -244,21 +293,40 @@ import UIKit
             return ReadingMark(id: id, kind: kind, offset: range.location,
                                length: kind == .bookmark ? 0 : range.length, quote: quote, note: note)
         }
-        let entries: [(String, ReadingMark.Kind, UUID, String)] = [
-            ("船离开码头的时候，天还没有亮。", .bookmark, UUID(uuidString: "00000000-0000-0000-0003-000000000001")!, ""),
-            ("我在甲板上拆开那封信。", .bookmark, UUID(uuidString: "00000000-0000-0000-0003-000000000002")!, ""),
-            (selectedQuote, .note, noteID, initialNote),
-            ("整个港口只剩下钟表店还亮着灯。", .highlight, UUID(uuidString: "00000000-0000-0000-0003-000000000004")!, ""),
-            ("那只船在同一片海上走了二十七年。", .note, UUID(uuidString: "00000000-0000-0000-0003-000000000005")!, "船名与开篇呼应。"),
+        func id(_ index: Int) -> UUID {
+            UUID(uuidString: String(format: "00000000-0000-0000-0003-%012d", index))!
+        }
+        let currentPage: [(String, ReadingMark.Kind, UUID, String)] = [
+            ("船离开码头的时候，天还没有亮。", .bookmark, id(1), ""),
+            ("我在甲板上拆开那封信。", .bookmark, id(2), ""),
         ]
+        let records: [(String, ReadingMark.Kind, UUID, String)] = [
+            (selectedQuote, .note, noteID, initialNote),
+            ("雾从两岸慢慢合拢，把沿江的灯火一盏盏收了进去。", .highlight, id(4), ""),
+            ("整个港口只剩下钟表店还亮着灯。", .bookmark, id(6), ""),
+            ("那只船在同一片海上走了二十七年。", .note, id(5), "船名与开篇呼应。"),
+        ]
+        let entries = board == "D5" ? currentPage : board == "C4" ? records + currentPage : records
         return entries.compactMap { anchor($0.0, kind: $0.1, id: $0.2, note: $0.3) }
     }
 
-    private static func matchingSource() throws -> BookImportSource {
-        let text = "第一章  南岸的来信\n\n那年夏天，江上的雾散得格外晚。码头的时钟停在了五点一刻。\n\n"
-            + "第二章  旧码头\n\n整条街只剩下一盏灯。我拿出旧地图，又重新折了起来。\n\n"
-            + "第三章  潮水将至\n\n起风了，舞动的船帆慢慢鼓起来。\n"
-        return try BookImportSource(filename: "海风来信.txt", data: Data(text.utf8))
+    private static func importSource(revised: Bool) throws -> BookImportSource {
+        let variant: ImportEdition = revised ? .revised : .original
+        let source = seawindDocument(board: "", edition: variant)
+        return try BookImportSource(filename: "海风来信.txt", data: Data(source.text.utf8))
+    }
+
+    private static func markdownImportSource() -> Data {
+        let divisions = [
+            ("等差数列的定义", "相邻两项的差称为公差。"),
+            ("公差为零", "此时各项都与首项相同。"),
+            ("末项与公差", "用已知的项数和末项逆推首项。"),
+            ("奇数项和偶数项", "比较两组首尾的配对方式。"),
+            ("图形解释", "把数列的各项画成等宽的柱形。"),
+            ("练习", "选择一组整数，验证用同一公式求和。"),
+        ]
+        let extra = divisions.map { "## " + $0.0 + "\n\n" + $0.1 }.joined(separator: "\n\n")
+        return Data((markdownDocument().text + "\n\n" + extra + "\n").utf8)
     }
 
     static func importSamples(for board: String) throws -> [URL] {
@@ -272,13 +340,11 @@ import UIKit
         let broken = Data("damaged archive fixture".utf8)
         if board == "C6" { return try [save("旧码头.zip", broken)] }
 
-        let input = try matchingSource()
-        var text = String(decoding: input.data, as: UTF8.self)
-        if board == "C4" { text += "\n\n第四章  新的航线\n\n我们换了一条从未经过的航路。\n" }
-        let sea = try save(input.filename, Data(text.utf8))
+        let input = try importSource(revised: ["C4", "C5"].contains(board))
+        let sea = try save(input.filename, input.data)
         guard board == "C5" else { return [sea] }
 
-        let math = try save("数学札记.md", Data(markdownDocument().text.utf8))
+        let math = try save("数学札记.md", markdownImportSource())
         let city = try save("飞鸟归城.epub", sampleEPUB())
         return try [sea, math, city, save("旧码头.zip", broken)]
     }

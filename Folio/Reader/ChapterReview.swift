@@ -66,6 +66,19 @@ struct ChapterRescanPanel: View {
     }
 
     var body: some View {
+        Group {
+            if let subpage, let scan {
+                ChapterReviewDetails(scan: scan, source: text as NSString, showingIssues: subpage == .issues,
+                                     goBack: { self.subpage = nil })
+            } else { mainContent }
+        }
+        .task(id: options) {
+            let request = options
+            await rescan(request)
+        }
+    }
+
+    private var mainContent: some View {
         VStack(spacing: 0) {
             FolioPaperTopBar(title: "重新识别目录", back: true, close: { dismiss() }) {
                 FolioPaperTopAction(title: "应用", action: commit)
@@ -84,7 +97,7 @@ struct ChapterRescanPanel: View {
                             Text("章节规则").font(.folio(15))
                             Spacer(minLength: 12)
                             Text(options.rule.rawValue).font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
-                            Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(FolioColors.secondaryInk)
+                            FolioSymbol("right", size: 20).foregroundStyle(FolioColors.secondaryInk)
                         }
                         .frame(minHeight: 48)
                         .contentShape(Rectangle())
@@ -97,8 +110,9 @@ struct ChapterRescanPanel: View {
                             TextField("章节正则", text: $options.pattern, axis: .vertical)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                                .font(.body.monospaced())
-                                .padding(14)
+                                .font(.folio(16))
+                                .padding(.horizontal, 15).padding(.vertical, 17)
+                                .frame(minHeight: 56, alignment: .leading)
                                 .background(FolioColors.panel, in: RoundedRectangle(cornerRadius: 12))
                                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(FolioColors.rule) }
                                 .accessibilityIdentifier("chapter.pattern")
@@ -108,7 +122,9 @@ struct ChapterRescanPanel: View {
                     }
                     if ready == options, let scan {
                         if options.rule != .custom { resultSection(scan) }
-                        previewSection(scan)
+                        previewSection(scan).padding(.top, options.rule == .custom ? 16 : 0)
+                        Text("应用会取代手动分章和改名，但阅读位置与批注仍按原文定位。")
+                            .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
                     } else if ready != options {
                         ProgressView("正在识别").frame(maxWidth: .infinity)
                     }
@@ -117,7 +133,7 @@ struct ChapterRescanPanel: View {
                     }
                 }
                 .padding(.horizontal, FolioDesign.inset)
-                .padding(.vertical, 24)
+                .padding(.top, 34).padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
 
@@ -131,31 +147,26 @@ struct ChapterRescanPanel: View {
         }
         .background(FolioColors.paper.ignoresSafeArea())
         .foregroundStyle(FolioColors.ink)
-        .fullScreenCover(item: $subpage) { page in
-            if let scan {
-                ChapterReviewDetails(scan: scan, source: text as NSString, showingIssues: page == .issues)
+    }
+
+    private func rescan(_ request: ImportOptions) async {
+        do {
+            if ready != nil { try await Task.sleep(for: .milliseconds(250)) }
+            let result = try await prepareImportWork {
+                try TextImport.scanChapters(in: text, rule: request.rule, pattern: request.pattern)
             }
+            try Task.checkCancellation()
+            scan = result
+            error = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            scan = nil
+            self.error = error.localizedDescription
         }
-        .task(id: options) {
-            let request = options
-            do {
-                if ready != nil { try await Task.sleep(for: .milliseconds(250)) }
-                let result = try await prepareImportWork {
-                    try TextImport.scanChapters(in: text, rule: request.rule, pattern: request.pattern)
-                }
-                try Task.checkCancellation()
-                scan = result
-                error = nil
-            } catch is CancellationError {
-                return
-            } catch {
-                guard !Task.isCancelled else { return }
-                scan = nil
-                self.error = error.localizedDescription
-            }
-            ready = request
-            if FolioQA.isBoard("E3"), let scan, !scan.report.warnings.isEmpty { subpage = .issues }
-        }
+        ready = request
+        if FolioQA.isBoard("E3"), let scan, !scan.report.warnings.isEmpty { subpage = .issues }
     }
 
     init(text: String, save: @escaping ([Chapter]) throws -> Void, book: Book? = nil, chapterCount: Int? = nil) {
@@ -166,7 +177,7 @@ struct ChapterRescanPanel: View {
         if FolioQA.isBoard("L6") {
             var initial = ImportOptions()
             initial.rule = .custom
-            initial.pattern = "^第[一二三四五六七八九十百0-9]+章.*$"
+            initial.pattern = "^第[一二三四五六七八九十百]+章.*$"
             _options = State(initialValue: initial)
         }
     }
@@ -182,7 +193,7 @@ struct ChapterRescanPanel: View {
                     .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.system(size: 14))
+            FolioSymbol("right", size: 23)
                 .foregroundStyle(FolioColors.secondaryInk).accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -202,9 +213,7 @@ struct ChapterRescanPanel: View {
                         .frame(minHeight: 44).buttonStyle(.plain)
                 }
             }
-            Text("应用会取代手动分章和改名，但阅读位置与批注仍按原文定位。")
-                .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
-            FolioDivider()
+            FolioDivider().padding(.top, 19)
         }
         .padding(.vertical, 10)
     }
@@ -253,13 +262,13 @@ private struct ChapterReviewDetails: View {
     let scan: ChapterScan
     let source: NSString
     let showingIssues: Bool
-    @Environment(\.dismiss) private var dismiss
+    let goBack: () -> Void
     @State private var checking: Chapter?
 
     var body: some View {
         VStack(spacing: 0) {
-            FolioPaperTopBar(title: showingIssues ? "识别问题" : "目录预览", back: true, close: { dismiss() }) {
-                FolioPaperTopAction(title: "完成", action: { dismiss() })
+            FolioPaperTopBar(title: showingIssues ? "识别问题" : "目录预览", back: true, close: goBack) {
+                FolioPaperTopAction(title: "完成", action: goBack)
             }
             if showingIssues {
                 ScrollView {
@@ -272,8 +281,7 @@ private struct ChapterReviewDetails: View {
                         ForEach(Array(scan.report.warnings.enumerated()), id: \.offset) { _, warning in
                             VStack(alignment: .leading, spacing: 12) {
                                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                    Image(systemName: "exclamationmark.triangle")
-                                        .font(.system(size: 17)).foregroundStyle(FolioColors.warning)
+                                    FolioSymbol("warning", size: 22).foregroundStyle(FolioColors.warning)
                                         .accessibilityHidden(true)
                                     Text(issueTitle(warning)).font(.folio(16, .semibold))
                                 }
@@ -291,7 +299,7 @@ private struct ChapterReviewDetails: View {
                                                 Text(chapter.displayTitle).font(.folio(15, .medium))
                                                 Spacer()
                                                 Text("核对").font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
-                                                Image(systemName: "chevron.right").font(.system(size: 11))
+                                                FolioSymbol("right", size: 20)
                                                     .foregroundStyle(FolioColors.secondaryInk).accessibilityHidden(true)
                                             }
                                             .frame(minHeight: 48).contentShape(Rectangle())
@@ -309,7 +317,7 @@ private struct ChapterReviewDetails: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(FolioDesign.inset)
                 }
-                Button("返回目录预览") { dismiss() }
+                Button("返回目录预览", action: goBack)
                     .buttonStyle(FolioPrimaryButtonStyle()).padding(.horizontal, FolioDesign.inset).padding(.vertical, 10)
             } else {
                 List(scan.chapters) { chapter in
@@ -386,14 +394,16 @@ struct ChapterBatchEditPanel: View {
             Text("逐项修改章名，章节顺序与正文保持不变。")
                 .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(FolioDesign.inset)
+                .padding(.horizontal, FolioDesign.inset)
+                .padding(.top, 27).padding(.bottom, 31)
                 .directoryReview(FolioQA.isBoard("E4"), "E4")
             ScrollViewReader { proxy in
                 List(chapters) { chapter in
                     HStack(spacing: 16) {
                         if let ordinal = ChapterReport.ordinal(chapter.number) {
                             Text(ordinal.formatted(.number.precision(.integerLength(2...))))
-                                .font(.folioNumber(14)).foregroundStyle(FolioColors.secondaryInk)
+                                .font(.folioNumber(16)).foregroundStyle(FolioColors.muted)
+                                .frame(minWidth: 36, alignment: .leading)
                                 .accessibilityHidden(true)
                         }
                         TextField("章节标题", text: Binding(
@@ -404,7 +414,7 @@ struct ChapterBatchEditPanel: View {
                         .accessibilityLabel("修改 \(chapter.displayTitle)")
                     }
                     .padding(.horizontal, 14)
-                    .frame(minHeight: 64)
+                    .frame(minHeight: 65)
                     .background(FolioColors.panel, in: RoundedRectangle(cornerRadius: 10))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -416,7 +426,12 @@ struct ChapterBatchEditPanel: View {
                 .task {
                     guard chapters.indices.contains(anchor) else { return }
                     await Task.yield()
-                    proxy.scrollTo(chapters[anchor].id, anchor: .center)
+                    let start = max(0, anchor - 4)
+                    proxy.scrollTo(chapters[start].id, anchor: .top)
+                    if FolioQA.isBoard("E4"), anchor > 1 {
+                        let chapter = chapters[anchor - 2]
+                        edits[chapter.id] = chapter.openingTitle + " "
+                    }
                 }
             }
             Button("保存修改", action: commit)
@@ -425,9 +440,7 @@ struct ChapterBatchEditPanel: View {
         }
         .foregroundStyle(FolioColors.ink)
         .background(FolioColors.paper.ignoresSafeArea())
-        .alert("无法保存目录", isPresented: Binding(
-            get: { error != nil }, set: { if !$0 { error = nil } }
-        )) { Button("好", role: .cancel) { error = nil } } message: { Text(error ?? "") }
+        .folioNotice("无法保存目录", message: $error)
     }
 
     private func commit() {

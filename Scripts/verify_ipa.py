@@ -39,6 +39,10 @@ with zipfile.ZipFile(ipa) as archive:
         require(sha256(archive.read(base + asset)).hexdigest() == digest, "Typeface or license changed: " + asset)
     require(not any("FolioQATest" in name or "FolioReviewFixtures" in name for name in archive.namelist()),
             "Simulator fixtures must never be packaged")
+    license_path = Path(__file__).resolve().parents[1] / "Folio/Typography/MaterialSymbols-LICENSE.txt"
+    require(archive.read(base + license_path.name) == license_path.read_bytes(),
+            "Material Symbols Apache 2.0 notice missing or stale")
+    require(info.get("UIDesignRequiresCompatibility") is True, "iOS compatibility chrome disabled")
     for asset in ("FolioMarkup.html", "MarkupNotices.txt"):
         source = Path(__file__).resolve().parents[1] / "Folio/Reader/Rich" / asset
         require(archive.read(base + asset) == source.read_bytes(), "Offline Markdown resource missing or stale: " + asset)

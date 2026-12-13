@@ -2,7 +2,8 @@ import SwiftUI
 import WebKit
 
 /// Only the immutable, bundled engine is executable. The book is a structured argument,
-/// never interpolated into HTML/JavaScript. This view has no file read access or network base URL.
+/// never interpolated into HTML/JavaScript. The only custom resource exposed to WebKit
+/// is the in-bundle design serif, under one exact URL. Books and the filesystem are inaccessible.
 struct RichMarkupView: UIViewRepresentable {
     struct Key: Hashable {
         let book: String, start: Int, end: Int, revision: Int
@@ -26,6 +27,7 @@ struct RichMarkupView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.dataDetectorTypes = []
+        config.setURLSchemeHandler(FolioMarkupTypeface(), forURLScheme: FolioMarkupTypeface.scheme)
         config.userContentController.add(context.coordinator, name: "folio")
         let view = WKWebView(frame: .zero, configuration: config)
         view.isOpaque = false; view.backgroundColor = .clear
@@ -82,6 +84,22 @@ struct RichMarkupView: UIViewRepresentable {
                 if case .failure = result, let self, self.token == expected, self.ready { self.owner.onEvent(.failed) }
             }
         }
+        private static let prepareFirstReflow = """
+        window.folioLatestChapter = input.token;
+        // Load the bundled face just once before emitting page positions. If unavailable,
+        // the view stays on fallback fonts rather than reflowing underneath a stored anchor.
+        if (!window.folioFontReady) {
+            window.folioFontReady = Promise.race([
+                document.fonts.load('500 19px "Folio Reading Serif"', '阅读').then(v => v.length > 0).catch(() => false),
+                new Promise(resolve => setTimeout(() => resolve(false), 1500))
+            ]).then(ready => {
+                document.documentElement.classList.toggle('folio-font-fallback', !ready);
+            });
+        }
+        await window.folioFontReady;
+        if (window.folioLatestChapter === input.token) window.folio.load(input);
+        """
+
         func update(_ view: WKWebView) {
             guard ready else { return }
             let o = owner, k = o.key
@@ -93,7 +111,7 @@ struct RichMarkupView: UIViewRepresentable {
                 let args: [String:Any] = ["token":token,"text":o.source.substring(with:range),"base":k.start,
                     "prefix":k.prefix,"mixed":k.mixed,"offset":max(0,o.offset-k.start),"style":o.style,"marks":o.marks,
                     "search":(o.search as Any?) ?? NSNull()]
-                js(view,"window.folio.load(input);",["input":args]); return
+                js(view, Self.prepareFirstReflow, ["input": args]); return
             }
             if sentStyle != o.style {
                 sentStyle = o.style
@@ -139,3 +157,40 @@ struct RichMarkupView: UIViewRepresentable {
     }
 }
 
+
+
+/// WebKit has no access to app files. This single, immutable resource shares the exact same
+/// licensed face as TextKit; a memory map avoids copying or reopening it for each chapter.
+final class FolioMarkupTypeface: NSObject, WKURLSchemeHandler {
+    static let scheme = "folio-typeface"
+    static let address = "folio-typeface://design/reading-serif.ttf"
+    private static let bytes: Data? = {
+        guard let file = Bundle.main.url(forResource: "FolioUINotoSerifSC", withExtension: "ttf")
+        else { return nil }
+        return try? Data(contentsOf: file, options: .mappedIfSafe)
+    }()
+
+    static func accepts(_ request: URLRequest) -> Bool {
+        request.httpMethod == "GET" && request.url?.absoluteString == address
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        let request = urlSchemeTask.request
+        guard Self.accepts(request), let url = request.url, let bytes = Self.bytes,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                             headerFields: ["Content-Type": "font/ttf",
+                                                            "Content-Length": String(bytes.count),
+                                                            "Access-Control-Allow-Origin": "*"])
+        else {
+            urlSchemeTask.didFailWithError(URLError(.resourceUnavailable))
+            return
+        }
+        urlSchemeTask.didReceive(response)
+        urlSchemeTask.didReceive(bytes)
+        urlSchemeTask.didFinish()
+    }
+
+    // All replies above are synchronous while the resource is mapped once for the process;
+    // nothing remains in flight for a stop callback.
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+}

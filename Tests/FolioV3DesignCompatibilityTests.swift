@@ -7,6 +7,28 @@ import XCTest
 
 final class FolioV3DesignCompatibilityTests: XCTestCase {
     @MainActor
+    func testAllDesignGlyphsResolveFromTheCompiledIOSAssetCatalog() throws {
+        var variants = Set<String>()
+        for (name, optical) in FolioSymbol.opticalSizes {
+            for (weight, sizes) in optical {
+                for size in sizes {
+                    let symbol = FolioSymbol(name, size: CGFloat(size), weight: weight == "light" ? .light : .regular)
+                    let asset = try XCTUnwrap(symbol.assetName(designation: weight))
+                    XCTAssertTrue(variants.insert(asset).inserted)
+                    let image = try XCTUnwrap(UIImage(named: asset), "Missing vector: \(asset)")
+                    XCTAssertEqual(image.size.width, CGFloat(size), accuracy: 0.25, asset)
+                    XCTAssertEqual(image.size.height, CGFloat(size), accuracy: 0.25, asset)
+                }
+            }
+        }
+        XCTAssertEqual(FolioSymbol.opticalSizes.count, 36)
+        XCTAssertEqual(variants.count, 61)
+        XCTAssertEqual(FolioSymbol("checkCircle", size: 49).assetName(designation: "light"),
+                       "FolioSymbol-checkcircle-light-49")
+        XCTAssertNil(FolioSymbol("square.and.arrow.down").assetName(designation: "light"))
+    }
+
+    @MainActor
     func testFreshLibraryPersistsSerifPresetAndExplicitSystemSansStillRoundTrips() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -17,6 +39,7 @@ final class FolioV3DesignCompatibilityTests: XCTestCase {
         XCTAssertEqual(first.settings.size, 19)
         XCTAssertEqual(first.settings.font(size: 19).lineHeight + first.settings.lineSpacing, 34, accuracy: 0.001)
         XCTAssertEqual(first.settings.paragraphSpacing, 15)
+        XCTAssertEqual(first.settings.compactBlankLines, true)
         XCTAssertEqual(first.settings.leftMargin, 25)
         XCTAssertEqual(first.settings.rightMargin, 25)
         XCTAssertTrue(first.settings.usesSystemTypeface)
@@ -64,6 +87,7 @@ final class FolioV3DesignCompatibilityTests: XCTestCase {
             XCTAssertNil(library.error)
             XCTAssertEqual(library.settings.fontName, ".system")
             XCTAssertEqual(library.settings.size, 20)
+            XCTAssertNil(library.settings.compactBlankLines, "An upgrade must preserve existing paragraph handling")
             XCTAssertEqual(library.settings.lineSpacing, 9)
             XCTAssertEqual(library.readingSettings(for: "default"), library.settings)
             let older = try XCTUnwrap(library.book("older"))

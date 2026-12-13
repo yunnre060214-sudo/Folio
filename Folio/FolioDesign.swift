@@ -149,7 +149,6 @@ enum FolioDesign {
     static let controlRadius: CGFloat = 12
     static let panelSpacing: CGFloat = 22
     static let panelRowInset: CGFloat = 14
-    static let icon = Font.system(size: 19, weight: .regular)
     static let chromeAnimation = Animation.easeOut(duration: 0.13)
 }
 
@@ -159,8 +158,7 @@ struct FolioIcon: View {
     init(_ name: String) { self.name = name }
 
     var body: some View {
-        Image(systemName: name)
-            .font(FolioDesign.icon)
+        FolioSymbol(name, size: 24)
             .frame(width: FolioDesign.tapTarget, height: FolioDesign.tapTarget)
             .contentShape(Rectangle())
     }

@@ -95,7 +95,7 @@ struct ReaderTypographyPanel: View {
     private var header: some View {
         HStack(spacing: 12) {
             Text(pageTitle).font(.folio(19, .semibold)).accessibilityAddTraits(.isHeader)
-                .settingsReviewAnchor("G3", "G4", "L1", "M2")
+                .settingsReviewAnchor("A5", "G3", "G4", "L1", "M2")
             if page == .settings, let bookOnly {
                 Button { page = .scope } label: {
                     HStack(spacing: 7) {
@@ -138,13 +138,14 @@ struct ReaderTypographyPanel: View {
             if bookOnly == nil {
                 ScrollView {
                     VStack(spacing: 0) {
-                        FolioDivider()
                         SettingsFontSample()
                             .padding(.top, 24)
                             .padding(.bottom, 30)
                             .settingsReviewAnchor("H4")
                         tabs
-                        settingsRows.padding(.top, 28)
+                        VStack(spacing: 0) { settingsRows }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 30)
                     }.padding(.bottom, 20)
                 }
             } else {
@@ -202,7 +203,7 @@ struct ReaderTypographyPanel: View {
         }
         if bookOnly == nil {
             Button { reset() } label: {
-                SettingsFlatRow(title: "恢复出厂排版", leadingIcon: "arrow.uturn.backward",
+                SettingsFlatRow(title: "恢复出厂排版", leadingIcon: "undo",
                                 disclosure: true, color: FolioColors.destructive, height: 74)
             }
             FolioDivider()
@@ -226,14 +227,15 @@ struct ReaderTypographyPanel: View {
             if bookOnly == nil { standaloneHeader }
             ReadingPaperPicker(selection: Binding(get: { library.appearance.reading },
                                                   set: library.setReadingAppearance))
-                .padding(.top, 10)
-                .padding(.bottom, 6)
+                .padding(.top, 4)
+                .padding(.bottom, 3)
             if draft.usesSystemTypeface { boldControl; FolioDivider() }
             lineSpacing
             letterSpacing
             Button { showingRoles = true } label: {
                 SettingsFlatRow(title: "字体分工与替代", disclosure: true)
             }
+            .padding(.top, 12)
         }
     }
 
@@ -241,7 +243,7 @@ struct ReaderTypographyPanel: View {
         panelScroll {
             if bookOnly == nil { standaloneHeader }
             SettingsSectionHeading(title: "正文对齐")
-                .padding(.top, 18).padding(.bottom, 18)
+                .padding(.top, 12).padding(.bottom, 22)
             SettingsSegments(values: [true, false],
                              selection: immediate(Binding($draft.justifyText, default: true)),
                              label: { $0 ? "两端对齐" : "自然对齐" })
@@ -268,7 +270,7 @@ struct ReaderTypographyPanel: View {
 
     private var scopeBody: some View {
         panelScroll {
-            scopeRow("通用排版", "使用同一套设置的书会一起变化", icon: "square.on.square",
+            scopeRow("通用排版", "使用同一套设置的书会一起变化", icon: "shelf",
                      selected: bookOnly?.wrappedValue == false) {
                 if bookOnly?.wrappedValue == true { confirmDefaultScope() }
                 else { page = .settings }
@@ -281,8 +283,8 @@ struct ReaderTypographyPanel: View {
             }
             FolioDivider()
             Button { reset() } label: {
-                SettingsFlatRow(title: "恢复出厂排版", leadingIcon: "arrow.uturn.backward",
-                                disclosure: true, color: FolioColors.destructive, height: 70)
+                SettingsFlatRow(title: "恢复出厂排版", leadingIcon: "undo",
+                                disclosure: true, color: FolioColors.destructive, height: 75)
             }
             FolioDivider()
         }
@@ -292,16 +294,21 @@ struct ReaderTypographyPanel: View {
                           action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 14) {
-                Image(systemName: icon).font(.folio(17)).accessibilityHidden(true)
+                FolioSymbol(icon, size: 22)
+                    .foregroundStyle(selected ? FolioColors.accent : FolioColors.secondaryInk)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.folio(16, selected ? .semibold : .regular))
                     Text(detail).font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
                 }
                 Spacer(minLength: 0)
-                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                if selected {
+                    FolioSymbol("check", size: 24, weight: .regular)
+                        .foregroundStyle(FolioColors.accent)
+                        .padding(.trailing, 5)
+                }
             }
             .foregroundStyle(selected ? FolioColors.accent : FolioColors.ink)
-            .frame(minHeight: 72)
+            .frame(minHeight: 75)
             .contentShape(Rectangle())
         }
         .accessibilityLabel(title)
@@ -357,15 +364,13 @@ struct ReaderTypographyPanel: View {
             }
         }
         .frame(minHeight: 61)
-        .settingsReviewAnchor("A5")
     }
 
     private func changeSize(_ direction: Double) { draft.stepSize(direction); commit() }
 
     private func sizeStep(_ direction: Double) -> some View {
         Button { changeSize(direction) } label: {
-            Image(systemName: direction < 0 ? "minus" : "plus")
-                .font(.folio(14, .medium))
+            FolioSymbol(direction < 0 ? "minus" : "plus", size: 20)
                 .frame(width: 44, height: 44)
                 .background(FolioColors.surface, in: Circle())
                 .contentShape(Circle())
@@ -387,8 +392,9 @@ struct ReaderTypographyPanel: View {
 
     private var lineSpacing: some View {
         metric("行距", $draft.lineSpacing, in: 0...22) { spacing in
-            let actual = max(1, draft.font(size: draft.size).lineHeight)
-            return (1 + spacing / actual).formatted(.number.precision(.fractionLength(1))) + " 倍"
+            let measuredLineHeight = Double(draft.font(size: draft.size).lineHeight)
+            return ((measuredLineHeight + spacing) / max(1, draft.size))
+                .formatted(.number.precision(.fractionLength(1))) + " 倍"
         }
         .settingsReviewAnchor("G1")
     }
@@ -419,7 +425,7 @@ struct ReaderTypographyPanel: View {
                 .accessibilityHidden(true)
             SettingsMetricSlider(title: name, value: value, bounds: bounds, step: step,
                                  valueDescription: description, commit: commit)
-                .frame(minHeight: 44)
+                .frame(height: 44)
             Text(description).font(.folioNumber(14, .medium)).monospacedDigit()
                 .foregroundStyle(FolioColors.accent)
                 .frame(minWidth: typeSize.isAccessibilitySize ? nil : 58, alignment: .trailing)
@@ -459,7 +465,7 @@ struct ReaderTypographyPanel: View {
                 panelAction("导入字体文件", action: importFont).frame(maxWidth: .infinity)
                 panelAction("管理已导入字体", action: manageFonts).frame(maxWidth: .infinity)
             }
-            .padding(.bottom, 16)
+            .padding(.bottom, 23)
         }
     }
 
@@ -472,10 +478,14 @@ struct ReaderTypographyPanel: View {
             HStack {
                 Text(title).font(.folio(16, selected ? .semibold : .regular))
                 Spacer(minLength: 6)
-                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                if selected {
+                    FolioSymbol("check", size: 24, weight: .regular)
+                        .foregroundStyle(FolioColors.accent)
+                        .padding(.trailing, 5)
+                }
             }
             .foregroundStyle(selected ? FolioColors.accent : FolioColors.ink)
-            .frame(minHeight: 51)
+            .frame(minHeight: 50)
             .contentShape(Rectangle())
         }
         .accessibilityLabel(title)
@@ -497,6 +507,7 @@ struct ReaderTypographyPanel: View {
         ScrollView {
             VStack(spacing: 0, content: content)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 6)
         }
         .scrollIndicators(.hidden)

@@ -8,13 +8,26 @@ ipa="dist/Folio-$version.ipa"
 icon="Folio/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 source="dist/Folio-Source.json"
 base="https://github.com/$GITHUB_REPOSITORY"
-[[ "$GITHUB_REF" == refs/heads/main && -s "$ipa" ]]
+[[ "$GITHUB_REF" == refs/heads/main && -s "$ipa" && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+
+ensure_target() {
+    local tagged current
+    current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+    tagged=$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)
+    [[ "$current" == "$GITHUB_SHA" ]] || { echo "Refusing to publish a stale build of main."; return 1; }
+    [[ -z "$tagged" || "$tagged" == "$GITHUB_SHA" ]] || { echo "Tag already targets another commit."; return 1; }
+}
+ensure_target
 
 if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
     if [[ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != true ]]; then
         echo "$tag already published. Change VERSION to publish a new build."
         exit 0
     fi
+    # Only resume a draft created by this job for this exact revision.
+    [[ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)" == "$GITHUB_SHA" ]]
+    [[ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json author --jq .author.login)" == "github-actions[bot]" ]]
 else
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
         --title "Folio $version" --notes-file RELEASE_NOTES.md
@@ -45,7 +58,7 @@ feed = {
         "developerName": "Folio",
         "localizedDescription": "iPhone 本地小说阅读器。支持 TXT、EPUB 和 Markdown。",
         "iconURL": icon,
-        "tintColor": "000000",
+        "tintColor": "08665B",
         "version": version,
         "versionDate": date,
         "versionDescription": notes,
@@ -66,5 +79,17 @@ Path(destination).write_text(json.dumps(feed, ensure_ascii=False, indent=2) + "\
 PY
 
 cp "$icon" dist/Folio-Icon.png
-gh release upload "$tag" "$ipa" "$source" dist/Folio-Icon.png --clobber --repo "$GITHUB_REPOSITORY"
+(
+    cd dist
+    shasum -a 256 "Folio-$version.ipa" Folio-Source.json Folio-Icon.png > SHA256SUMS.txt
+)
+gh release upload "$tag" "$ipa" "$source" dist/Folio-Icon.png dist/SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+# Verify the actual files served by GitHub while they are still private to the draft.
+review=$(mktemp -d)
+trap 'rm -rf "$review"' EXIT
+gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$review" \
+    -p "Folio-$version.ipa" -p Folio-Source.json -p Folio-Icon.png -p SHA256SUMS.txt
+cmp dist/SHA256SUMS.txt "$review/SHA256SUMS.txt"
+(cd "$review" && shasum -a 256 -c SHA256SUMS.txt)
+ensure_target
 gh release edit "$tag" --draft=false --latest --repo "$GITHUB_REPOSITORY"

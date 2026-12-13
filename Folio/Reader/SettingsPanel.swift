@@ -43,7 +43,6 @@ struct SettingsPanel: View {
     private var settings: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                FolioDivider()
                 SettingsSectionHeading(title: "翻页")
                     .padding(.top, 32)
                     .padding(.bottom, 9)
@@ -77,15 +76,16 @@ struct SettingsPanel: View {
                     .padding(.top, 18)
 
                 if !fromReader {
+                    Color.clear.frame(height: 39).accessibilityHidden(true)
                     NavigationLink(value: Destination.typography) {
                         SettingsFlatRow(title: "通用排版", value: "\(library.settings.size.formatted()) pt",
-                                        leadingIcon: "textformat.size", disclosure: true)
+                                        leadingIcon: "font", disclosure: true)
                     }.accessibilityIdentifier("settings.defaultTypography")
                     FolioDivider()
                     NavigationLink(value: Destination.release) {
                         SettingsFlatRow(title: "版本与更新",
                                         value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-                                        leadingIcon: "info.circle", disclosure: true)
+                                        leadingIcon: "info", disclosure: true)
                     }.accessibilityIdentifier("settings.release")
                     FolioDivider()
                 }
@@ -103,16 +103,9 @@ struct SettingsPanel: View {
         }
         .foregroundStyle(FolioColors.ink)
         .background(FolioColors.paper)
-        .folioPanelTitle(fromReader ? "阅读偏好" : "阅读设置")
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button { dismiss() } label: { Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44) }
-                    .accessibilityLabel("关闭")
-                    .foregroundStyle(FolioColors.ink)
-            }
-            ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+        .settingsPageHeader(fromReader ? "阅读偏好" : "阅读设置", back: false, close: { dismiss() }) {
+            FolioPaperTopAction(title: "完成") { dismiss() }
         }
-        .accessibilityAction(.escape) { dismiss() }
     }
 
     private func navigationRow(_ title: String, value: String) -> some View {
@@ -191,7 +184,6 @@ private struct SettingsPageTurning: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                FolioDivider()
                 SettingsSectionHeading(title: "翻页动画")
                     .padding(.top, 32).padding(.bottom, 20)
                     .settingsReviewAnchor("H3")
@@ -210,7 +202,8 @@ private struct SettingsPageTurning: View {
                             Text(zone.rawValue)
                             Spacer()
                             if tapZone == zone {
-                                Image(systemName: "checkmark").accessibilityHidden(true)
+                                FolioSymbol("check", size: 24, weight: .regular)
+                                    .foregroundStyle(FolioColors.accent).padding(.trailing, 5)
                             }
                         }
                         .font(.folio(16)).foregroundStyle(tapZone == zone ? FolioColors.accent : FolioColors.ink)
@@ -221,7 +214,7 @@ private struct SettingsPageTurning: View {
                     .accessibilityAddTraits(tapZone == zone ? .isSelected : [])
                     FolioDivider()
                 }
-                Text("左手和右手模式下，轻点对应侧的上半区向前翻，下半区向后翻。")
+                Text("左手和右手模式下，轻点对应侧的上半区读上一页，下半区读下一页。")
                     .font(.folio(14))
                     .foregroundStyle(FolioColors.secondaryInk)
                     .padding(.top, 26)
@@ -231,8 +224,9 @@ private struct SettingsPageTurning: View {
         }
         .foregroundStyle(FolioColors.ink)
         .background(FolioColors.paper)
-        .folioPanelTitle("翻页")
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", action: done) } }
+        .settingsPageHeader("翻页", close: done) {
+            FolioPaperTopAction(title: "完成", action: done)
+        }
     }
 }
 
@@ -309,11 +303,8 @@ private struct DefaultTypographyPage: View {
                               commit: save)
             .accessibilityHidden(managingFonts || importingFont)
             .allowsHitTesting(!managingFonts && !importingFont)
-            .folioPanelTitle("通用排版")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { save(); dismiss() }
-                }
+            .settingsPageHeader("通用排版", close: { save(); dismiss() }) {
+                FolioPaperTopAction(title: "完成") { save(); dismiss() }
             }
             .onDisappear(perform: save)
             .onChange(of: phase) { _, state in if state != .active { save() } }
@@ -329,12 +320,8 @@ private struct DefaultTypographyPage: View {
             }
             .fullScreenCover(isPresented: $managingFonts, onDismiss: { fontError = nil }) {
                 NavigationStack {
-                    ImportedFontsPanel(initialFailure: fontError, didImport: didImport)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("完成") { managingFonts = false }.accessibilityIdentifier("fonts.manage.done")
-                            }
-                        }
+                    ImportedFontsPanel(initialFailure: fontError, didImport: didImport,
+                                       close: { managingFonts = false })
                 }
                 .folioOptionHost()
             }

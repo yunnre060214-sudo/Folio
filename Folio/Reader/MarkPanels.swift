@@ -29,7 +29,7 @@ struct MarksPanel: View {
         .folioConfirmation(isPresented: Binding(
             get: { deletion != nil }, set: { if !$0 { deletion = nil } }
         ), title: deletion.map { "删除这条" + $0.mark.kind.title + "？" } ?? "删除记录？",
-            detail: deletionMessage, confirm: "删除") {
+            detail: deletionMessage, confirm: deletion?.mark.kind == .note ? "删除笔记" : "删除") {
             guard let row = deletion else { return }
             if detail == row.id { detail = nil }
             remove(row.mark)
@@ -71,7 +71,12 @@ struct MarksPanel: View {
     }
 
     private var items: [MarkIndex.Row] {
-        index.rows.filter { (focusedBookmarks?.contains($0.id) ?? true) && (filter == nil || filter == $0.mark.kind) }
+        let filtered = index.rows.filter {
+            (focusedBookmarks?.contains($0.id) ?? true) && (filter == nil || filter == $0.mark.kind)
+        }
+        // Records on a specific page stay in reading order. The library-wide view starts
+        // with the latest point in the book, with no invented timestamps for legacy records.
+        return focusedBookmarks == nil ? Array(filtered.reversed()) : filtered
     }
 
     private var recordList: some View {
@@ -86,8 +91,8 @@ struct MarksPanel: View {
 
             if items.isEmpty {
                 DirectoryEmptyState(title: filter.map { "还没有" + $0.title } ?? "暂无记录",
-                                    detail: "在正文下拉添加书签。长按选中文字，可以划线或写笔记。",
-                                    icon: filter?.icon ?? "bookmark", actionTitle: "回到正文", action: { dismiss() })
+                                    detail: "在正文下拉添加书签。 长按选中文字，可以划线或写笔记。",
+                                    icon: filter.map { $0 == .bookmark ? "mark" : markSymbol($0) } ?? "mark", actionTitle: "回到正文", action: { dismiss() })
                     .directoryReview(FolioQA.isBoard("K3") && filter == nil, "K3")
             } else {
                 rows
@@ -121,9 +126,10 @@ struct MarksPanel: View {
             Text(kind?.title ?? "全部")
                 .font(.folio(14, .medium)).lineLimit(1)
                 .foregroundStyle(filter == kind ? FolioColors.onAccent : FolioColors.secondaryInk)
-                .frame(minWidth: 49, maxWidth: .infinity, minHeight: 44)
+                .frame(minWidth: 49, maxWidth: .infinity, minHeight: 37)
                 .background(filter == kind ? FolioColors.primaryFill : .clear, in: Capsule())
-                .contentShape(Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(filter == kind ? .isSelected : [])
@@ -138,11 +144,11 @@ struct MarksPanel: View {
                 FolioPaperTopAction(title: "全部记录", action: showAll)
                     .padding(.trailing, -(FolioDesign.inset - 8))
             }
-            .padding(.horizontal, FolioDesign.inset).padding(.top, 8)
-            rows
+            .padding(.horizontal, FolioDesign.inset).padding(.top, 17)
+            rows.padding(.top, 10)
             Button("查看全部记录", action: showAll)
                 .buttonStyle(FolioSecondaryButtonStyle())
-                .padding(.horizontal, FolioDesign.inset).padding(.vertical, 10)
+                .padding(.horizontal, FolioDesign.inset).padding(.top, 5).padding(.bottom, 15)
         }
     }
 
@@ -171,19 +177,24 @@ struct MarksPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 2) {
                 if focusedBookmarks == nil {
-                    Label(row.mark.kind.title, systemImage: row.mark.kind.icon)
-                        .font(.folio(13, .medium)).foregroundStyle(FolioColors.accent)
-                        .accessibilityHidden(true)
+                    HStack(spacing: 8) {
+                        FolioSymbol(markSymbol(row.mark.kind), size: 20)
+                        Text(row.mark.kind.title)
+                            .font(.folio(13, .medium))
+                    }
+                    .foregroundStyle(FolioColors.accent)
+                    .accessibilityHidden(true)
                     Spacer(minLength: 8)
                     Text(row.location).foregroundStyle(FolioColors.secondaryInk)
                         .font(.folio(12)).lineLimit(2).accessibilityHidden(true)
                 } else {
-                    Image(systemName: "bookmark").foregroundStyle(FolioColors.accent).accessibilityHidden(true)
-                    Text(row.chapter ?? row.location).font(.folio(15, .semibold)).accessibilityHidden(true)
+                    FolioSymbol("marked", size: 22).foregroundStyle(FolioColors.accent)
+                    Text(row.chapter ?? row.location).font(.folio(15, .semibold)).padding(.leading, 11)
+                        .accessibilityHidden(true)
                     Spacer(minLength: 8)
                 }
                 Button { recordOptions(row) } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 15))
+                    FolioSymbol("more", size: focusedBookmarks == nil ? 20 : 24)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -202,7 +213,9 @@ struct MarksPanel: View {
                         markExcerpt(preview(row.mark.note), serif: false)
                     }
                 }
+                .padding(.top, 9)
                 .padding(.bottom, 15)
+                .padding(.leading, focusedBookmarks == nil ? 0 : 35)
                 .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                 .contentShape(Rectangle())
                 .gesture(LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
@@ -225,6 +238,7 @@ struct MarksPanel: View {
 
             }
         }
+        .frame(minHeight: focusedBookmarks != nil ? 124 : (row.mark.kind == .note ? 168 : 141), alignment: .topLeading)
     }
 
     private func recordDetail(_ row: MarkIndex.Row) -> some View {
@@ -240,6 +254,7 @@ struct MarksPanel: View {
                     Text(row.location).font(.folio(14, .medium)).foregroundStyle(FolioColors.accent)
                         .directoryReview(FolioQA.isBoard("F5"), "F5")
                     Text("“").font(.folioBrand(64, .medium)).foregroundStyle(FolioColors.accent)
+                        .padding(.bottom, 8)
                         .accessibilityHidden(true)
                     Text(row.mark.quote.isEmpty ? "此记录没有摘录。" : unquoted(row.mark.quote))
                         .font(.folioSerif(23, .semibold))
@@ -248,18 +263,21 @@ struct MarksPanel: View {
                     FolioDivider()
                     if !row.mark.note.isEmpty {
                         Text("笔记内容").font(.folio(14, .medium)).foregroundStyle(FolioColors.accent)
-                        Text(row.mark.note).font(.folio(16)).textSelection(.enabled)
-                            .frame(minHeight: 112, alignment: .topLeading)
+                            .padding(.top, 19)
+                        Text(row.mark.note).font(.folio(17)).textSelection(.enabled)
+                            .padding(.top, 14)
+                            .frame(minHeight: 162, alignment: .topLeading)
                     }
                     if !row.located {
                         Text("无法核对原文，已保留摘录和笔记。")
                             .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
                     }
                     Button { deletion = row } label: {
-                        HStack {
-                            Label("删除这条" + row.mark.kind.title, systemImage: "trash")
+                        HStack(spacing: 13) {
+                            FolioSymbol("trash", size: 22)
+                            Text("删除这条" + row.mark.kind.title)
                             Spacer()
-                            Image(systemName: "chevron.right").font(.system(size: 11)).accessibilityHidden(true)
+                            FolioSymbol("right", size: 20).foregroundStyle(FolioColors.muted)
                         }
                         .font(.folio(15)).foregroundStyle(FolioColors.destructive)
                         .frame(minHeight: 44)
@@ -271,7 +289,7 @@ struct MarksPanel: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, FolioDesign.inset)
-                .padding(.vertical, 36)
+                .padding(.top, 40).padding(.bottom, 36)
             }
             if row.located {
                 Button("回到原文") { jump(row.mark.offset) }
@@ -305,14 +323,22 @@ struct MarksPanel: View {
         if row.located {
             choices.append(FolioChoice(title: "跳转到原文", icon: "book", showsDisclosure: true) { jump(row.mark.offset) })
         }
-        choices.append(FolioChoice(title: "查看详情", icon: "doc.text", showsDisclosure: true) { detail = row.id })
+        choices.append(FolioChoice(title: "查看详情", icon: "notes", showsDisclosure: true) { detail = row.id })
         if row.mark.kind == .note {
-            choices.append(FolioChoice(title: "编辑笔记", icon: "pencil", showsDisclosure: true) { edit(row.mark) })
+            choices.append(FolioChoice(title: "编辑笔记", icon: "edit", showsDisclosure: true) { edit(row.mark) })
         }
         choices.append(FolioChoice(title: "删除" + row.mark.kind.title, icon: "trash", isDestructive: true, showsDisclosure: true) {
             deletion = row
         })
         options(title: "记录操作", cancelTitle: "取消", choices: choices)
+    }
+}
+
+private func markSymbol(_ kind: ReadingMark.Kind) -> String {
+    switch kind {
+    case .bookmark: return "marked"
+    case .highlight: return "pen"
+    case .note: return "edit"
     }
 }
 
@@ -368,7 +394,7 @@ struct NoteEditor: View {
                     }
                     if !draft.original.quote.isEmpty {
                         markExcerpt(preview(draft.original.quote), serif: true)
-                            .padding(.vertical, 14)
+                            .padding(.top, 14).padding(.bottom, 26)
                     }
                     Text("笔记内容").font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
                     TextEditor(text: $draft.text)
@@ -380,7 +406,7 @@ struct NoteEditor: View {
                         .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(FolioColors.rule) }
                         .directoryReview(FolioQA.isBoard("F6"), "F6")
                     HStack {
-                        if draft.failed { Image(systemName: "exclamationmark.triangle").foregroundStyle(FolioColors.destructive).accessibilityHidden(true) }
+                        if draft.failed { FolioSymbol("warning", size: 23).foregroundStyle(FolioColors.destructive) }
                         Text(draft.failed ? "未保存，草稿仍在" : (draft.dirty ? "有未保存的修改" : "尚无新修改"))
                             .font(.folio(draft.failed ? 15 : 13, draft.failed ? .semibold : .regular))
                             .foregroundStyle(draft.failed ? FolioColors.destructive : FolioColors.secondaryInk)
@@ -388,17 +414,17 @@ struct NoteEditor: View {
                         Spacer()
                         if focused { Button("收起键盘") { focused = false }.font(.folio(13)).frame(minHeight: 44) }
                     }
-                    .padding(.top, draft.failed ? 23 : 5)
+                    .padding(.top, draft.failed ? 29 : 5)
                     if draft.failed {
                         Text("你可以先复制这段笔记，稍后再试。")
-                            .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk)
+                            .font(.folio(14)).foregroundStyle(FolioColors.secondaryInk).padding(.top, 5)
                             .directoryReview(FolioQA.isBoard("K4"), "K4")
                         Button("复制草稿") { UIPasteboard.general.string = draft.text }
-                            .buttonStyle(FolioSecondaryButtonStyle()).padding(.top, 18)
+                            .buttonStyle(FolioSecondaryButtonStyle()).padding(.top, 27)
                     }
                 }
                 .padding(.horizontal, FolioDesign.inset)
-                .padding(.top, 32).padding(.bottom, 16)
+                .padding(.top, 40).padding(.bottom, 16)
             }
             .scrollDismissesKeyboard(.interactively)
             Button(draft.failed ? "重试保存" : "保存笔记", action: commit)

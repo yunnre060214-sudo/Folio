@@ -2,6 +2,7 @@ import SwiftUI
 
 /// The installer, SideStore feed and GitHub release use this same UTF-8 file.
 struct ReleaseInformation: View {
+    @Environment(\.dismiss) private var dismiss
     private struct Section {
         var title: String?
         var paragraphs: [String] = []
@@ -34,13 +35,12 @@ struct ReleaseInformation: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                FolioDivider()
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 14) { brand; versionLabel }
+                    HStack(alignment: .center, spacing: 14) { brand; versionLabel }
                     VStack(alignment: .leading, spacing: 12) { brand; versionLabel }
                 }
-                .padding(.top, 44)
-                .padding(.bottom, 37)
+                .padding(.top, 65)
+                .padding(.bottom, 27)
                 .accessibilityElement(children: .combine)
                 .settingsReviewAnchor("H5")
                 FolioDivider()
@@ -74,7 +74,7 @@ struct ReleaseInformation: View {
         }
         .foregroundStyle(FolioColors.ink)
         .background(FolioColors.paper)
-        .folioPanelTitle("版本与更新")
+        .settingsPageHeader("版本与更新", close: { dismiss() }) { EmptyView() }
     }
 
     private var brand: some View { Text("Folio").font(.folioBrand(62, .medium)).accessibilityAddTraits(.isHeader) }

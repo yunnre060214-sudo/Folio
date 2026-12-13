@@ -67,7 +67,7 @@ final class FolioVisualBaselineTests: XCTestCase {
         waitVisible(scroll)
         for _ in 0..<4 where !option.isHittable && !optionText.isHittable { scroll.swipeUp() }
         tap(option.isHittable ? option : optionText)
-        waitVisible(app.segmentedControls["typography.sections"])
+        waitVisible(app.buttons["typography.section.paragraph"])
         capture("shelf-default-typography")
     }
 
@@ -94,7 +94,7 @@ final class FolioVisualBaselineTests: XCTestCase {
         tap(app.buttons["typography.scope"])
         waitVisible(app.buttons["仅为本书调整"])
         capture("typography-scope")
-        tap(app.buttons["folio.options.cancel"])
+        tap(app.buttons["完成"])
         tap(app.buttons["typography.done"])
         tap(app.buttons["阅读偏好"])
         waitVisible(app.staticTexts["阅读偏好"], requireHittable: false)

@@ -62,6 +62,7 @@ struct DirectoryPanel: View {
                 .frame(height: 48)
                 .padding(.horizontal, FolioDesign.inset)
                 .padding(.top, 18)
+                .fixedSize(horizontal: false, vertical: true)
             if !searching || !filtered.isEmpty {
                 HStack {
                     Text(searching ? "找到 \(filtered.count) 章" : volumeHeading)
@@ -81,7 +82,7 @@ struct DirectoryPanel: View {
                     }
                 }
                 .padding(.horizontal, FolioDesign.inset)
-                .padding(.top, 14)
+                .padding(.top, 18)
             }
             ZStack {
                 // Keep the unfiltered list mounted with its native scroll position.
@@ -93,7 +94,7 @@ struct DirectoryPanel: View {
                             guard !Task.isCancelled else { return }
                             var transaction = Transaction()
                             transaction.disablesAnimations = true
-                            withTransaction(transaction) { proxy.scrollTo(chapters[current].start, anchor: .center) }
+                            withTransaction(transaction) { proxy.scrollTo(chapters[current].start, anchor: UnitPoint(x: 0.5, y: 0.44)) }
                         }
                         .onChange(of: locateRequest) { _, _ in
                             guard chapters.indices.contains(current) else { return }
@@ -111,11 +112,12 @@ struct DirectoryPanel: View {
                     if !filtered.isEmpty { directoryList(filtered) }
                     else if completedSearch == search {
                         DirectoryEmptyState(title: "没有匹配的章节", detail: "缩短关键词，或清空搜索查看全部目录。",
-                                            icon: "list.bullet", actionTitle: "清空搜索", action: clearSearch)
+                                            icon: "toc", actionTitle: "清空搜索", topInset: 108, actionGap: 48, action: clearSearch)
                             .directoryReview(FolioQA.isBoard("M4"), "M4")
                     } else { ProgressView().accessibilityLabel("正在查找章节") }
                 }
             }
+            .padding(.top, searching && filtered.isEmpty ? 0 : 6)
         }
         .background(FolioColors.paper.ignoresSafeArea())
         .foregroundStyle(FolioColors.ink)
@@ -156,19 +158,20 @@ struct DirectoryPanel: View {
             get: { renameIndex != nil }, set: { if !$0 { renameIndex = nil } }
         ), title: "修改章节标题", closeTitle: "取消") {
             VStack(alignment: .leading, spacing: 12) {
-                Text("章节标题").font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                Text("章节标题").font(.folio(13)).foregroundStyle(FolioColors.secondaryInk).padding(.top, 14)
                 TextField("章节标题", text: $chapterTitle)
                     .font(.folio(15))
-                    .padding(14)
+                    .padding(.horizontal, 15).padding(.vertical, 17)
                     .background(FolioColors.panel, in: RoundedRectangle(cornerRadius: 12))
                     .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(FolioColors.rule) }
                 Text("标题将在目录和阅读页同步更新。")
-                    .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk)
+                    .font(.folio(13)).foregroundStyle(FolioColors.secondaryInk).padding(.top, 13)
                 Button("保存", action: applyRename)
                     .buttonStyle(FolioPrimaryButtonStyle())
                     .disabled(chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .padding(.top, 22)
+                    .padding(.top, 39)
             }
+            .padding(.bottom, 5)
             .padding(.horizontal, FolioDesign.inset)
             .directoryReview(FolioQA.isBoard("E5"), "E5")
         }
@@ -180,9 +183,7 @@ struct DirectoryPanel: View {
             updated.remove(at: index)
             persist(updated)
         }
-        .alert("无法保存目录", isPresented: Binding(
-            get: { error != nil }, set: { if !$0 { error = nil } }
-        )) { Button("好", role: .cancel) { error = nil } } message: { Text(error ?? "") }
+        .folioNotice("无法保存目录", message: $error)
         .task {
             await Task.yield()
             let following = min(current + 1, chapters.count - 1)
@@ -196,7 +197,9 @@ struct DirectoryPanel: View {
 
     private var mergeMessage: String {
         guard let index = mergeIndex, index > 0, chapters.indices.contains(index) else { return "" }
-        return "「\(chapters[index].displayTitle)」的正文将接到「\(chapters[index - 1].displayTitle)」末尾，目录中将减少一个章节。"
+        let incoming = chapters[index]
+        let previous = chapters[index - 1]
+        return "「\(incoming.openingTitle.isEmpty ? incoming.displayTitle : incoming.openingTitle)」的正文将接到「\(previous.openingTitle.isEmpty ? previous.displayTitle : previous.openingTitle)」末尾，目录中将减少一个章节。"
     }
 
     private func clearSearch() { query = ""; fieldGeneration += 1 }
@@ -204,16 +207,16 @@ struct DirectoryPanel: View {
     private func manageDirectory() {
         var actions: [FolioChoice] = []
         if rescanText != nil {
-            actions.append(FolioChoice(title: "重新识别目录", icon: "arrow.clockwise", showsDisclosure: true) { maintenance = .rescan })
+            actions.append(FolioChoice(title: "重新识别目录", icon: "refresh", showsDisclosure: true) { maintenance = .rescan })
         }
-        actions.append(FolioChoice(title: "批量改名", icon: "pencil", showsDisclosure: true) { maintenance = .rename })
+        actions.append(FolioChoice(title: "批量改名", icon: "edit", showsDisclosure: true) { maintenance = .rename })
         options(title: "目录管理", cancelTitle: "关闭", choices: actions)
     }
 
     private func chapterActions(_ index: Int) {
-        var choices = [FolioChoice(title: "修改标题", icon: "pencil", showsDisclosure: true) { beginRename(index) }]
+        var choices = [FolioChoice(title: "修改标题", icon: "edit", showsDisclosure: true) { beginRename(index) }]
         if index > 0 {
-            choices.append(FolioChoice(title: "并入上一章", icon: "arrow.uturn.backward", isDestructive: true, showsDisclosure: true) {
+            choices.append(FolioChoice(title: "并入上一章", icon: "undo", isDestructive: true, showsDisclosure: true) {
                 mergeIndex = index
             })
         }
@@ -273,8 +276,8 @@ struct DirectoryPanel: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if selected || read || partial {
-                        Image(systemName: selected ? "book" : (read ? "checkmark" : "circle.lefthalf.filled"))
-                            .font(.system(size: selected ? 16 : 12))
+                        FolioSymbol(selected ? "book" : (read ? "check" : "circle.lefthalf.filled"),
+                                    size: selected ? 23 : (read ? 19 : 13))
                             .frame(width: 28)
                             .accessibilityHidden(true)
                     }
@@ -296,7 +299,7 @@ struct DirectoryPanel: View {
 
             if editable && !selected && !read && !partial {
                 Button { chapterActions(index) } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 13))
+                    FolioSymbol("more", size: 19)
                         .foregroundStyle(FolioColors.secondaryInk)
                         .frame(width: 53, height: 53).contentShape(Rectangle())
                 }
@@ -320,6 +323,7 @@ struct SearchPanel: View {
     @State private var request = Request(query: DirectoryReviewInput.bookTerm, offset: 0)
     @State private var sections: [ResultSection] = []
     @State private var resultCount = 0
+    @State private var showingAllLoadedHits = false
     private struct ResultSection: Identifiable {
         let id: Int
         var hits: [NumberedHit]
@@ -359,7 +363,7 @@ struct SearchPanel: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     DirectoryEmptyState(title: "没有匹配的内容", detail: "请检查标点和空格，或换个关键词。",
-                                        icon: "magnifyingglass", actionTitle: "重新搜索", action: { updateQuery("") })
+                                        icon: "search", actionTitle: "重新搜索", topInset: 99, actionGap: 48, action: { updateQuery("") })
                         .directoryReview(FolioQA.isBoard("K2"), "K2")
                 }
             } else {
@@ -374,16 +378,16 @@ struct SearchPanel: View {
                 List {
                     ForEach(sections) { section in
                         Section {
-                            ForEach(section.hits) { entry in
+                            ForEach(visibleHits(section)) { entry in
                                 let hit = entry.hit
                                 Button { jump(hit) } label: {
                                     HStack(spacing: 12) {
                                         excerpt(hit).font(.folio(15)).foregroundStyle(FolioColors.secondaryInk).lineLimit(4)
                                         Spacer(minLength: 8)
-                                        Image(systemName: "chevron.right").font(.system(size: 12))
+                                        FolioSymbol("right", size: 19)
                                             .foregroundStyle(FolioColors.secondaryInk).accessibilityHidden(true)
                                     }
-                                    .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                                    .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -396,7 +400,7 @@ struct SearchPanel: View {
                             Text(document.chapters[section.id].displayTitle)
                                 .font(.folioSerif(18, .semibold)).foregroundStyle(FolioColors.ink)
                                 .textCase(nil)
-                                .padding(.top, 10)
+                                .padding(.top, 3)
                                 .padding(.bottom, 6)
                         }
                     }
@@ -408,10 +412,14 @@ struct SearchPanel: View {
 
                 if busy {
                     ProgressView().frame(maxWidth: .infinity).padding(12)
-                } else if let nextOffset {
+                } else if hasCollapsedHits || nextOffset != nil {
                     Button("加载更多结果") {
-                        busy = true
-                        request = Request(query: current.query, offset: nextOffset)
+                        if hasCollapsedHits {
+                            showingAllLoadedHits = true
+                        } else if let nextOffset {
+                            busy = true
+                            request = Request(query: current.query, offset: nextOffset)
+                        }
                     }
                     .buttonStyle(FolioSecondaryButtonStyle())
                     .padding(.horizontal, FolioDesign.inset)
@@ -427,12 +435,26 @@ struct SearchPanel: View {
 
     @State private var finishedQuery: String?
 
+    private var hasCollapsedHits: Bool {
+        !showingAllLoadedHits && sections.contains { visibleHits($0).count < $0.hits.count }
+    }
+
+    private func visibleHits(_ section: ResultSection) -> [NumberedHit] {
+        guard !showingAllLoadedHits else { return section.hits }
+        guard document.chapters.indices.contains(section.id) else { return [] }
+        let bodyStart = document.chapters[section.id].bodyStart
+        let bodyHits = section.hits.filter { $0.hit.offset >= bodyStart }
+        let pool = bodyHits.isEmpty ? section.hits : bodyHits
+        return Array(pool.prefix(section.id == sections.first?.id ? 2 : 1))
+    }
+
     private func updateQuery(_ query: String) {
         guard query != request.query else { return }
         ReadingTrace.signposter.emitEvent("Search Input Committed")
         let updated = Request(query: query, offset: 0)
         request = updated
         sections = []
+        showingAllLoadedHits = false
         resultCount = 0
         nextOffset = nil
         finishedQuery = nil
@@ -469,11 +491,31 @@ struct SearchPanel: View {
     }
 
     private func excerpt(_ hit: SearchHit) -> Text {
-        var value = AttributedString(hit.excerpt)
-        if let range = Range(hit.match, in: hit.excerpt),
-           let lower = AttributedString.Index(range.lowerBound, within: value),
-           let upper = AttributedString.Index(range.upperBound, within: value) {
-            value[lower..<upper].foregroundColor = FolioColors.warning
+        let original = hit.excerpt as NSString
+        let terminals = CharacterSet(charactersIn: "。！？!?")
+        var lower = 0
+        var upper = original.length
+        if !showingAllLoadedHits {
+            let before = original.rangeOfCharacter(from: terminals, options: [.backwards],
+                range: NSRange(location: 0, length: hit.match.location))
+            if before.location != NSNotFound { lower = NSMaxRange(before) }
+            let after = original.rangeOfCharacter(from: terminals, options: [],
+                range: NSRange(location: NSMaxRange(hit.match), length: original.length - NSMaxRange(hit.match)))
+            if after.location != NSNotFound {
+                upper = NSMaxRange(after)
+                if upper < original.length, [0x300D, 0x300F, 0x201D].contains(Int(original.character(at: upper))) { upper += 1 }
+            }
+            // Keep canonical UTF-16 navigation unchanged; normalize only the presentation excerpt.
+            while lower < hit.match.location,
+                  [0x20, 0x2026, 0x3000].contains(Int(original.character(at: lower))) { lower += 1 }
+        }
+        let snippet = original.substring(with: NSRange(location: lower, length: upper - lower))
+        var value = AttributedString(snippet)
+        let match = NSRange(location: hit.match.location - lower, length: hit.match.length)
+        if let range = Range(match, in: snippet),
+           let start = AttributedString.Index(range.lowerBound, within: value),
+           let end = AttributedString.Index(range.upperBound, within: value) {
+            value[start..<end].foregroundColor = FolioColors.warning
         }
         return Text(value)
     }
@@ -486,11 +528,14 @@ private struct CommittedSearchField: View {
     let changed: (String) -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 5) {
+            FolioSymbol("search", size: 24)
+                .foregroundStyle(FolioColors.secondaryInk)
+                .padding(.leading, 14)
             NativeCommittedSearchField(prompt: prompt, text: text, changed: changed)
             if !text.isEmpty {
                 Button { changed("") } label: {
-                    Image(systemName: "xmark").font(.system(size: 14))
+                    FolioSymbol("close", size: 19)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -499,6 +544,7 @@ private struct CommittedSearchField: View {
                 .padding(.trailing, 4)
             }
         }
+        .frame(height: 48)
         .background(FolioColors.searchFill, in: Capsule())
     }
 }
@@ -517,10 +563,12 @@ private struct NativeCommittedSearchField: UIViewRepresentable {
         field.autocapitalizationType = .none
         field.text = text
         field.delegate = context.coordinator
-        field.searchTextField.font = UIFont.preferredFont(forTextStyle: .subheadline)
+        field.searchTextField.font = UIFont.preferredFont(forTextStyle: .body)
+        field.searchTextField.textColor = UIColor(FolioColors.ink)
         field.searchTextField.adjustsFontForContentSizeCategory = true
         field.searchTextField.backgroundColor = .clear
         field.searchTextField.clearButtonMode = .never
+        field.searchTextField.leftViewMode = .never
         return field
     }
 

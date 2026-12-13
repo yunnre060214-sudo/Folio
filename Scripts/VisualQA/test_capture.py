@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 import zlib
 
-from capture import HERE, ROOT, NAME_PREFIX, choose_states, export_screenshots, pixel_size, select_devices
+from capture import HERE, ROOT, NAME_PREFIX, choose_states, compact_reference, export_screenshots, pixel_size, select_devices
 
 
 def png(width, height):
@@ -134,6 +134,23 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(pixel_size(png(3, 4)), (3, 4))
         with self.assertRaisesRegex(ValueError, "complete PNG"):
             pixel_size(png(3, 4)[:-1])
+
+    def test_compact_hardware_uses_only_supported_types_on_the_selected_runtime(self):
+        reference = {"name": "iPhone 17e", "runtime": "ios26", "udid": "only-a-reference"}
+        se_model = {"name": "iPhone SE (3rd generation)",
+                    "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation"}
+        mini = {"name": "iPhone 13 mini",
+                "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-13-mini"}
+        runtime = {"identifier": "ios26", "supportedDeviceTypes": [mini, se_model]}
+        self.assertEqual(compact_reference(reference, [runtime]),
+                         {"name": se_model["name"], "runtime": "ios26", "deviceTypeIdentifier": se_model["identifier"]})
+        self.assertEqual(compact_reference(reference, [{"identifier": "ios26", "supportedDeviceTypes": [mini]}])["name"],
+                         mini["name"])
+        self.assertEqual(compact_reference(reference, [{"identifier": "ios26"}]), reference)
+        with self.assertRaisesRegex(ValueError, "no longer"):
+            compact_reference(reference, [{"identifier": "ios18"}])
+        with self.assertRaisesRegex(ValueError, "No supported compact"):
+            compact_reference({"name": "iPhone 17", "runtime": "ios26"}, [{"identifier": "ios26"}])
 
     def test_duplicate_or_ambiguous_device_selectors_are_rejected(self):
         devices = [{"name": "iPhone 17", "udid": "one"}, {"name": "iPhone 17", "udid": "two"}]

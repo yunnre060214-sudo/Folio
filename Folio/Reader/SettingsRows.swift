@@ -158,10 +158,9 @@ struct SettingsFlatRow: View {
     var body: some View {
         HStack(spacing: 12) {
             if let leadingIcon {
-                Image(systemName: leadingIcon)
-                    .foregroundStyle(color)
+                FolioSymbol(leadingIcon, size: 22)
+                    .foregroundStyle(leadingIcon == "undo" ? color : FolioColors.secondaryInk)
                     .frame(width: 22)
-                    .accessibilityHidden(true)
             }
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
@@ -173,10 +172,8 @@ struct SettingsFlatRow: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             if disclosure {
-                Image(systemName: "chevron.right")
-                    .font(.folio(11, .medium))
-                    .foregroundStyle(FolioColors.secondaryInk)
-                    .accessibilityHidden(true)
+                FolioSymbol("right", size: 20)
+                    .foregroundStyle(FolioColors.muted)
             }
         }
         .padding(.vertical, 4)
@@ -292,5 +289,42 @@ struct SettingsMetricSlider: UIViewRepresentable {
         }
 
         @objc func finish(_ control: UISlider) { parent.commit() }
+    }
+}
+
+/// The settings stack still owns navigation state. Draw its opaque chrome with
+/// the shared paper header, and restore screen-edge back without eating vertical
+/// scrolls or swipes that start on a control.
+struct SettingsPageHeader<Trailing: View>: ViewModifier {
+    let title: String
+    let back: Bool
+    var closeID: String? = nil
+    let close: () -> Void
+    @ViewBuilder let trailing: () -> Trailing
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                FolioPaperTopBar(title: title, back: back, closeIdentifier: closeID, close: close, trailing: trailing)
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 28, coordinateSpace: .local).onEnded { gesture in
+                    guard back, gesture.startLocation.x <= 23,
+                          gesture.translation.width >= 66,
+                          gesture.translation.width > 2 * abs(gesture.translation.height) else { return }
+                    close()
+                },
+                including: back ? .all : .none
+            )
+            .accessibilityAction(.escape, close)
+    }
+}
+
+extension View {
+    func settingsPageHeader<Trailing: View>(_ title: String, back: Bool = true, closeID: String? = nil,
+                                             close: @escaping () -> Void,
+                                             @ViewBuilder trailing: @escaping () -> Trailing) -> some View {
+        modifier(SettingsPageHeader(title: title, back: back, closeID: closeID, close: close, trailing: trailing))
     }
 }

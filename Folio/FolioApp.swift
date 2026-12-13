@@ -254,26 +254,29 @@ struct Shelf: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("shelf.brand")
             Spacer(minLength: 2)
-            if let book = continueBook, lastReadBookID == book.id {
-                locateButton(book)
+            HStack(spacing: 6) {
+                if let book = continueBook, lastReadBookID == book.id {
+                    locateButton(book)
+                }
+                Button { beginSearch() } label: { shelfIcon("search", size: 24) }
+                    .accessibilityLabel("搜索书架")
+                Button { showSettings = true } label: { shelfIcon("settings", size: 24) }
+                    .accessibilityLabel("阅读设置")
+                #if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("-folio-test-import-review") {
+                    Button("样本") {
+                        if let files = try? ReaderTestLibrary.importSamples() { enqueueImports(files) }
+                    }.accessibilityIdentifier("test.import")
+                }
+                #endif
+                Button { showImporter = true } label: {
+                    shelfIcon("plus", size: 26)
+                        .foregroundStyle(FolioColors.onAccent)
+                        .background(FolioColors.primaryFill, in: Circle())
+                }
+                .accessibilityLabel("导入书籍")
             }
-            Button { beginSearch() } label: { shelfIcon("magnifyingglass") }
-                .accessibilityLabel("搜索书架")
-            Button { showSettings = true } label: { shelfIcon("gearshape") }
-                .accessibilityLabel("阅读设置")
-            #if DEBUG && targetEnvironment(simulator)
-            if ProcessInfo.processInfo.arguments.contains("-folio-test-import-review") {
-                Button("样本") {
-                    if let files = try? ReaderTestLibrary.importSamples() { enqueueImports(files) }
-                }.accessibilityIdentifier("test.import")
-            }
-            #endif
-            Button { showImporter = true } label: {
-                shelfIcon("plus")
-                    .foregroundStyle(FolioColors.onAccent)
-                    .background(FolioColors.primaryFill, in: Circle())
-            }
-            .accessibilityLabel("导入书籍")
+            .offset(y: -7)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, FolioDesign.inset)
@@ -281,9 +284,8 @@ struct Shelf: View {
         .padding(.bottom, 16)
     }
 
-    private func shelfIcon(_ name: String, size: CGFloat = 19) -> some View {
-        Image(systemName: name)
-            .font(.system(size: size, weight: .regular))
+    private func shelfIcon(_ name: String, size: CGFloat) -> some View {
+        FolioSymbol(name, size: size)
             .frame(width: FolioDesign.tapTarget, height: FolioDesign.tapTarget)
             .contentShape(Rectangle())
     }
@@ -313,7 +315,7 @@ struct Shelf: View {
                 .padding(.top, 69)
                 Text("导入第一本书").font(.folioSerif(28, .black))
                     .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("review.B6")
+                    .accessibilityIdentifier(FolioQA.isBoard("B6") ? "review.B6" : "shelf.empty.title")
                     .multilineTextAlignment(.center)
                     .padding(.top, 55)
                 Text("从「文件」选取 TXT、EPUB、Markdown 或 ZIP，导入后即可离线阅读。")
@@ -321,12 +323,12 @@ struct Shelf: View {
                     .foregroundStyle(FolioColors.secondaryInk)
                     .multilineTextAlignment(.center)
                     .lineSpacing(6)
-                    .frame(maxWidth: 326)
+                    .frame(maxWidth: 294)
                     .padding(.horizontal, FolioDesign.inset)
-                    .padding(.top, 25)
+                    .padding(.top, 29)
                 ShelfActionButton(title: "导入书籍") { showImporter = true }
                     .frame(maxWidth: 200)
-                    .padding(.top, 54)
+                    .padding(.top, 58)
                     .padding(.bottom, 32)
             }
             .frame(maxWidth: .infinity)
@@ -335,10 +337,10 @@ struct Shelf: View {
     }
 
     private func shelfControls(count: Int) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("书架").font(.folioSerif(22, .semibold))
-                Text(count.formatted()).font(.folioNumber(17, .medium))
+                Text("书架").font(.folioSerif(22, .bold))
+                Text(count.formatted()).font(.folioNumber(17, .semibold)).offset(y: -3)
                     .foregroundStyle(FolioColors.secondaryInk)
             }
             .accessibilityElement(children: .ignore)
@@ -347,11 +349,11 @@ struct Shelf: View {
             Spacer(minLength: 0)
             Button(action: showSort) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 11) {
+                    HStack(spacing: 13) {
                         Text(sort.label).font(.folio(15)).foregroundStyle(FolioColors.secondaryInk).fixedSize()
-                        shelfIcon("line.3.horizontal.decrease", size: 17)
+                        shelfIcon("sort", size: 23)
                     }
-                    shelfIcon("line.3.horizontal.decrease", size: 17)
+                    shelfIcon("sort", size: 23)
                 }
             }
             .accessibilityLabel("书架排序")
@@ -359,7 +361,7 @@ struct Shelf: View {
             Button {
                 withAnimation(reduceMotion ? nil : FolioDesign.chromeAnimation) { layout = layout.alternate }
             } label: {
-                shelfIcon(layout == .covers ? "list.bullet.rectangle" : "square.grid.2x2", size: 18)
+                shelfIcon(layout == .covers ? "list" : "grid", size: 24)
             }
             .accessibilityLabel("切换到\(layout.alternate.title)模式")
         }
@@ -396,27 +398,27 @@ struct Shelf: View {
 
     private func searchPage(_ books: [Book]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ShelfPanelHeader(title: "搜索书架", leadingIcon: "chevron.backward", leadingTitle: "返回书架",
+            ShelfPanelHeader(title: "搜索书架", leadingIcon: "left", leadingTitle: "返回书架",
                              back: exitSearch, actionTitle: "取消", action: exitSearch)
             searchField
             if books.isEmpty {
                 ScrollView {
                     VStack(spacing: 0) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 29, weight: .light)).foregroundStyle(FolioColors.accent)
+                        FolioSymbol("search", size: 36)
+                            .foregroundStyle(FolioColors.accent)
                             .frame(width: 74, height: 74)
                             .background(FolioColors.selection, in: Circle())
                             .accessibilityHidden(true)
                         Text("没有匹配的书籍").font(.folioSerif(22, .semibold))
                             .accessibilityAddTraits(.isHeader)
-                            .accessibilityIdentifier("review.K1")
+                            .accessibilityIdentifier(FolioQA.isBoard("K1") ? "review.K1" : "shelf.search.empty")
                             .padding(.top, 26)
                         Text("试试更短的书名，或输入作者名。")
                             .font(.folio(15)).foregroundStyle(FolioColors.secondaryInk)
-                            .multilineTextAlignment(.center).padding(.top, 16)
+                            .multilineTextAlignment(.center).padding(.top, 19)
                         ShelfActionButton(title: "清空搜索") { query = ""; searchFocused = false }
                             .frame(maxWidth: 192)
-                            .padding(.top, 58)
+                            .padding(.top, 60)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, FolioDesign.inset)
@@ -432,8 +434,8 @@ struct Shelf: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 11) {
-            Image(systemName: "magnifyingglass").foregroundStyle(FolioColors.secondaryInk)
+        HStack(spacing: 9) {
+            FolioSymbol("search", size: 24).foregroundStyle(FolioColors.secondaryInk)
                 .accessibilityHidden(true)
             TextField("搜索书名或作者", text: $query)
                 .focused($searchFocused)
@@ -447,8 +449,7 @@ struct Shelf: View {
             }
             if !query.isEmpty {
                 Button { query = "" } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12))
+                    FolioSymbol("close", size: 19)
                         .foregroundStyle(FolioColors.secondaryInk)
                         .frame(width: FolioDesign.tapTarget, height: FolioDesign.tapTarget)
                         .contentShape(Rectangle())
@@ -458,9 +459,10 @@ struct Shelf: View {
             }
         }
         .font(.folio(16))
-        .padding(.leading, 16)
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
         .frame(minHeight: 48)
-        .background(FolioColors.surface, in: Capsule())
+        .background(FolioColors.searchFill, in: Capsule())
         .padding(.horizontal, FolioDesign.inset)
         .padding(.top, 26)
         .task {
@@ -479,11 +481,11 @@ struct Shelf: View {
                             Text("找到 \(books.count) 本书")
                                 .font(.folio(14, .medium))
                                 .foregroundStyle(FolioColors.accent)
-                                .accessibilityIdentifier("review.B2")
+                                .accessibilityIdentifier(FolioQA.isBoard("B2") ? "review.B2" : "shelf.search.count")
                             Spacer(minLength: 0)
                         }
                         .padding(.top, 36)
-                        .padding(.bottom, 22)
+                        .padding(.bottom, 27)
                     } else {
                         if let hero {
                             continueCard(hero)
@@ -494,7 +496,7 @@ struct Shelf: View {
 
                     if layout == .covers && !showSearch {
                         let columns = [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 142 : 99), spacing: 20)]
-                        LazyVGrid(columns: columns, spacing: 17) {
+                        LazyVGrid(columns: columns, spacing: 18) {
                             ForEach(books) { book in bookButton(book).id(book.id) }
                         }
                         .scrollTargetLayout()
@@ -553,7 +555,7 @@ struct Shelf: View {
             bookTapTarget(book, label: label)
             if !showSearch {
                 Button { showBookActions(book) } label: {
-                    shelfIcon("ellipsis", size: isList ? 19 : 14)
+                    shelfIcon("more", size: isList ? 24 : 18)
                         .foregroundStyle(FolioColors.secondaryInk)
                 }
                 .buttonStyle(.plain)
@@ -637,19 +639,19 @@ struct Shelf: View {
                 }
             }
             .buttonStyle(.plain)
-            .padding(.top, 12)
-            .padding(.bottom, 19)
-            .accessibilityIdentifier("review.B4")
+            .padding(.top, 6)
+            .padding(.bottom, 20)
+            .accessibilityIdentifier(FolioQA.isBoard("B4") ? "review.B4" : "shelf.actions.open")
             shelfActionRow(book.pinned == true ? "取消置顶" : "置顶", icon: book.pinned == true ? "pin.slash" : "pin") {
                 actionBook = nil
                 library.change(book.id) { $0.pinned = $0.pinned == true ? nil : true }
             }
-            shelfActionRow("编辑书籍", icon: "pencil") {
+            shelfActionRow("编辑书籍", icon: "edit") {
                 actionBook = nil
                 editingBook = library.book(book.id)
             }
             if let original = library.originalURL(for: book) {
-                shelfActionRow("导出原文件", icon: "square.and.arrow.up", disclosure: false) {
+                shelfActionRow("导出原文件", icon: "share", disclosure: false) {
                     actionBook = nil
                     exportFile = ShelfExport(url: original)
                 }
@@ -660,19 +662,20 @@ struct Shelf: View {
             }
         }
         .padding(.horizontal, FolioDesign.inset)
+        .padding(.bottom, 4)
     }
 
     private func shelfActionRow(_ title: String, icon: String, disclosure: Bool = true,
                                 destructive: Bool = false, action: @escaping () -> Void) -> some View {
         VStack(spacing: 0) {
             Button(action: action) {
-                HStack(spacing: 15) {
-                    Image(systemName: icon).font(.system(size: 17, weight: .regular))
+                HStack(spacing: 14) {
+                    FolioSymbol(icon, size: 22)
                         .foregroundStyle(destructive ? FolioColors.destructive : FolioColors.secondaryInk)
-                        .frame(width: 20).accessibilityHidden(true)
+                        .frame(width: 22)
                     Text(title).font(.folio(16))
                     Spacer(minLength: 0)
-                    if disclosure { ShelfBookChevron() }
+                    if disclosure { ShelfBookChevron(size: 20) }
                 }
                 .frame(minHeight: 58)
                 .contentShape(Rectangle())
@@ -700,8 +703,7 @@ struct Shelf: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 17, weight: .medium))
+                    FolioSymbol("arrow", size: 22, weight: .regular)
                         .foregroundStyle(ShelfCover.rgb(0x1B2928))
                         .frame(width: 40, height: 40)
                         .background(ShelfCover.rgb(0xFAF9F5), in: Circle())
@@ -850,12 +852,6 @@ struct Shelf: View {
 
 extension View {
     func folioErrors(_ library: Library) -> some View {
-        alert("Folio", isPresented: Binding(
-            get: { library.error != nil }, set: { if !$0 { library.error = nil } }
-        )) {
-            Button("好", role: .cancel) { library.error = nil }
-        } message: {
-            Text(library.error ?? "")
-        }
+        folioNotice("Folio", message: Binding(get: { library.error }, set: { library.error = $0 }))
     }
 }
